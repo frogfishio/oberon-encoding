@@ -1,0 +1,29 @@
+{
+  "format": "oberon.bar/1",
+  "promises": [
+    { "id": "CODEC", "statement": "Hex, Base64 and Base64Url encode and decode exactly, in place or into another array.",
+      "clients": ["self"], "faults": ["hex-order", "url-digit"] },
+    { "id": "REFUSE", "statement": "Refuses malformed text at the exact position and changes nothing the caller holds.",
+      "clients": ["self"], "faults": ["bits", "padding", "hex-odd"] },
+    { "id": "FIT", "statement": "Writes a whole result or nothing, so a short array can be replaced and the call repeated.",
+      "clients": ["self"], "faults": ["short"] }
+  ],
+  "clients": [
+    { "id": "self", "package": "tests", "profiles": ["debug", "optimized", "heap-free", "debug-heap-free"] }
+  ],
+  "faults": [
+    { "id": "hex-order", "file": "src/Encoding/Hex.ob", "client": "self",
+      "old": "Digit(b DIV 16); dst[2*i+1] := Digit(b MOD 16)", "new": "Digit(b MOD 16); dst[2*i+1] := Digit(b DIV 16)", "caught": {"at": "ASSERT((exact[0] = 48) & (exact[1] = 97) & (exact[2] = 102) & (exact[3] = 102))"} },
+    { "id": "url-digit", "file": "src/Encoding/Base64Url.ob", "client": "self",
+      "old": "ELSIF n = 62 THEN c := 45", "new": "ELSIF n = 62 THEN c := 43", "caught": {"at": "ASSERT(U.Decode(data, n, data, n, at) = E.Ok)"} },
+    { "id": "bits", "file": "src/Encoding/Base64Url.ob", "client": "self",
+      "old": "MOD 16 # 0", "new": "MOD 1 # 0", "caught": {"exit": 41} },
+    { "id": "padding", "file": "src/Encoding/Base64.ob", "client": "self",
+      "old": "ELSIF i MOD 4 < 2 THEN", "new": "ELSIF i MOD 4 < 1 THEN", "caught": {"at": "ASSERT((at = pos) & (n = 77));"} },
+    { "id": "hex-odd", "file": "src/Encoding/Hex.ob", "client": "self",
+      "old": "ELSIF ODD(used) THEN", "new": "ELSIF FALSE THEN", "caught": {"at": "ASSERT(H.Decode(raw, 5, short, n, at) = E.Incomplete)"} },
+    { "id": "short", "file": "src/Encoding/Base64Url.ob", "client": "self",
+      "old": "IF (extra > LEN(dst)) OR (groups > (LEN(dst) - extra) DIV 4) THEN status := E.NoSpace", "new": "IF (extra > LEN(dst)) OR (groups > (LEN(dst) - extra) DIV 4) THEN written := 0; status := E.NoSpace", "caught": {"exit": 42} }
+  ],
+  "example": { "package": "examples", "main": "examples/Main.ob", "profile": "heap-free" }
+}

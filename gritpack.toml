@@ -1,0 +1,10 @@
+[package]
+name = "@oberon/encoding"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Allocation-free hexadecimal and canonical Base64 and unpadded Base64Url codecs for bounded byte arrays."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+files = ["src/**", "README.md", "LICENSE"]

@@ -1,0 +1,61 @@
+MODULE Encoding.Hex;
+IMPORT E := Encoding;
+
+PROCEDURE Digit(n: INTEGER): INTEGER;
+VAR c: INTEGER;
+BEGIN
+  IF n < 10 THEN c := 48 + n ELSE c := 87 + n END
+RETURN c
+END Digit;
+
+PROCEDURE Value(c: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF (c >= 48) & (c <= 57) THEN n := c - 48
+  ELSIF (c >= 65) & (c <= 70) THEN n := c - 55
+  ELSIF (c >= 97) & (c <= 102) THEN n := c - 87
+  ELSE n := -1 END
+RETURN n
+END Value;
+
+PROCEDURE Encode*(src: ARRAY OF BYTE; used: INTEGER;
+                  VAR dst: ARRAY OF BYTE; VAR written: INTEGER): INTEGER;
+VAR i, b, status: INTEGER;
+BEGIN
+  IF (used < 0) OR (used > LEN(src)) THEN status := E.InvalidRange
+  ELSIF used > LEN(dst) DIV 2 THEN status := E.NoSpace
+  ELSE
+    (* Expand backwards so the input and output may be the same array. *)
+    i := used;
+    WHILE i > 0 DO
+      DEC(i); b := src[i];
+      dst[2*i] := Digit(b DIV 16); dst[2*i+1] := Digit(b MOD 16)
+    END;
+    written := 2*used; status := E.Ok
+  END
+RETURN status
+END Encode;
+
+PROCEDURE Decode*(src: ARRAY OF BYTE; used: INTEGER;
+                  VAR dst: ARRAY OF BYTE; VAR written, errorAt: INTEGER): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  errorAt := -1;
+  IF (used < 0) OR (used > LEN(src)) THEN status := E.InvalidRange
+  ELSE
+    i := 0;
+    WHILE (i < used) & (Value(src[i]) >= 0) DO INC(i) END;
+    IF i < used THEN status := E.InvalidDigit; errorAt := i
+    ELSIF ODD(used) THEN status := E.Incomplete; errorAt := used
+    ELSIF used DIV 2 > LEN(dst) THEN status := E.NoSpace
+    ELSE
+      i := 0;
+      WHILE i < used DO
+        dst[i DIV 2] := Value(src[i])*16 + Value(src[i+1]); INC(i, 2)
+      END;
+      written := used DIV 2; status := E.Ok
+    END
+  END
+RETURN status
+END Decode;
+END Encoding.Hex.

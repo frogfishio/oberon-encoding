@@ -1,0 +1,120 @@
+MODULE Encoding.Base64Url;
+IMPORT E := Encoding;
+
+PROCEDURE Digit(n: INTEGER): INTEGER;
+VAR c: INTEGER;
+BEGIN
+  IF n < 26 THEN c := 65 + n
+  ELSIF n < 52 THEN c := 71 + n
+  ELSIF n < 62 THEN c := n - 4
+  ELSIF n = 62 THEN c := 45
+  ELSE c := 95 END
+RETURN c
+END Digit;
+
+PROCEDURE Value(c: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF (c >= 65) & (c <= 90) THEN n := c - 65
+  ELSIF (c >= 97) & (c <= 122) THEN n := c - 71
+  ELSIF (c >= 48) & (c <= 57) THEN n := c + 4
+  ELSIF c = 45 THEN n := 62
+  ELSIF c = 95 THEN n := 63
+  ELSE n := -1 END
+RETURN n
+END Value;
+
+PROCEDURE Encode*(src: ARRAY OF BYTE; used: INTEGER;
+                  VAR dst: ARRAY OF BYTE; VAR written: INTEGER): INTEGER;
+VAR groups, remainder, extra, i, j, a, b, c, status: INTEGER;
+BEGIN
+  IF (used < 0) OR (used > LEN(src)) THEN status := E.InvalidRange
+  ELSE
+    groups := used DIV 3; remainder := used MOD 3; extra := 0;
+    IF remainder > 0 THEN extra := remainder + 1 END;
+    IF (extra > LEN(dst)) OR (groups > (LEN(dst) - extra) DIV 4) THEN status := E.NoSpace
+    ELSE
+      written := groups * 4 + extra;
+      (* Handle the partial group first so the source may equal the destination. *)
+      IF remainder > 0 THEN
+        i := groups * 3; j := groups * 4;
+        a := src[i]; b := 0;
+        IF remainder = 2 THEN b := src[i+1] END;
+        dst[j] := Digit(a DIV 4);
+        dst[j+1] := Digit((a MOD 4)*16 + b DIV 16);
+        IF remainder = 2 THEN dst[j+2] := Digit((b MOD 16)*4) END
+      END;
+      WHILE groups > 0 DO
+        DEC(groups); i := groups * 3; j := groups * 4;
+        a := src[i]; b := src[i+1]; c := src[i+2];
+        dst[j] := Digit(a DIV 4);
+        dst[j+1] := Digit((a MOD 4)*16 + b DIV 16);
+        dst[j+2] := Digit((b MOD 16)*4 + c DIV 64);
+        dst[j+3] := Digit(c MOD 64)
+      END;
+      status := E.Ok
+    END
+  END
+RETURN status
+END Encode;
+
+(* Validate every byte before testing capacity or modifying the destination. *)
+PROCEDURE Inspect(src: ARRAY OF BYTE; used: INTEGER; VAR n, errorAt: INTEGER): INTEGER;
+VAR i, remainder, status: INTEGER;
+BEGIN
+  i := 0; status := E.Ok;
+  WHILE (i < used) & (Value(src[i]) >= 0) DO INC(i) END;
+  IF i < used THEN
+    IF src[i] = 61 THEN status := E.InvalidPadding
+    ELSE status := E.InvalidDigit END;
+    errorAt := i
+  ELSE
+    remainder := used MOD 4;
+    IF remainder = 1 THEN status := E.Incomplete; errorAt := used
+    ELSIF (remainder = 2) & (Value(src[used-1]) MOD 16 # 0) THEN
+      status := E.NonCanonical; errorAt := used-1
+    ELSIF (remainder = 3) & (Value(src[used-1]) MOD 4 # 0) THEN
+      status := E.NonCanonical; errorAt := used-1
+    END;
+    IF status = E.Ok THEN
+      n := (used DIV 4)*3;
+      IF remainder > 0 THEN INC(n, remainder-1) END
+    END
+  END
+RETURN status
+END Inspect;
+
+PROCEDURE Decode*(src: ARRAY OF BYTE; used: INTEGER;
+                  VAR dst: ARRAY OF BYTE; VAR written, errorAt: INTEGER): INTEGER;
+VAR i, j, n, a, b, c, d, status: INTEGER;
+BEGIN
+  errorAt := -1;
+  IF (used < 0) OR (used > LEN(src)) THEN status := E.InvalidRange
+  ELSE
+    status := Inspect(src, used, n, errorAt);
+    IF status = E.Ok THEN
+      IF n > LEN(dst) THEN status := E.NoSpace
+      ELSE
+        i := 0; j := 0;
+        WHILE used - i >= 4 DO
+          a := Value(src[i]); b := Value(src[i+1]);
+          c := Value(src[i+2]); d := Value(src[i+3]);
+          dst[j] := a*4 + b DIV 16;
+          dst[j+1] := (b MOD 16)*16 + c DIV 4;
+          dst[j+2] := (c MOD 4)*64 + d;
+          INC(i, 4); INC(j, 3)
+        END;
+        IF used - i >= 2 THEN
+          a := Value(src[i]); b := Value(src[i+1]);
+          dst[j] := a*4 + b DIV 16;
+          IF used - i = 3 THEN
+            c := Value(src[i+2]); dst[j+1] := (b MOD 16)*16 + c DIV 4
+          END
+        END;
+        written := n
+      END
+    END
+  END
+RETURN status
+END Decode;
+END Encoding.Base64Url.

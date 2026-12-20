@@ -1,0 +1,10 @@
+MODULE Encoding;
+CONST
+  Ok* = 0;
+  InvalidRange* = 1;
+  NoSpace* = 2;
+  InvalidDigit* = 3;
+  Incomplete* = 4;
+  InvalidPadding* = 5;
+  NonCanonical* = 6;
+END Encoding.
