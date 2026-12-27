@@ -1,0 +1,189 @@
+MODULE Main;
+(* Compares the library with published answers and with a second implementation on seeded values and texts.
+   Without arguments it checks both. With SEED COUNT it makes that many texts of its own. *)
+IMPORT Bytes, E := Encoding, S := Encoding.Strings, H := Encoding.Hex, B := Encoding.Base64, U := Encoding.Base64Url,
+  Cases, R := Reference, IO, Console := IO.Console, Text, Process, Random;
+
+CONST Room = 8000;
+TYPE Wide = ARRAY Room OF BYTE;
+
+PROCEDURE ToText(kind: INTEGER; data: BYTES): STRING;
+VAR s: STRING;
+BEGIN
+  IF kind = R.Hex THEN s := S.ToHex(data) ELSIF kind = R.Base64 THEN s := S.ToBase64(data) ELSE s := S.ToBase64Url(data) END
+RETURN s
+END ToText;
+
+PROCEDURE FromText(kind: INTEGER; text: STRING; VAR data: BYTES; VAR at: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF kind = R.Hex THEN status := S.FromHex(text, data, at)
+  ELSIF kind = R.Base64 THEN status := S.FromBase64(text, data, at)
+  ELSE status := S.FromBase64Url(text, data, at) END
+RETURN status
+END FromText;
+
+PROCEDURE Encode(kind: INTEGER; src: ARRAY OF BYTE; part: Bytes.Range; VAR dst: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF kind = R.Hex THEN status := H.Encode(src, part, dst, n) ELSIF kind = R.Base64 THEN status := B.Encode(src, part, dst, n)
+  ELSE status := U.Encode(src, part, dst, n) END
+RETURN status
+END Encode;
+
+PROCEDURE Decode(kind: INTEGER; src: ARRAY OF BYTE; part: Bytes.Range; VAR dst: ARRAY OF BYTE; VAR n, at: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF kind = R.Hex THEN status := H.Decode(src, part, dst, n, at) ELSIF kind = R.Base64 THEN status := B.Decode(src, part, dst, n, at)
+  ELSE status := U.Decode(src, part, dst, n, at) END
+RETURN status
+END Decode;
+
+(* The bytes of data in a, from a[start] on, and the part that they are. *)
+PROCEDURE Fill(VAR a: Wide; data: BYTES; start: INTEGER; VAR part: Bytes.Range);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(data) - 1 DO a[start + i] := data[i] END;
+  part.start := start; part.count := LEN(data)
+END Fill;
+
+PROCEDURE Same(a: Wide; data: BYTES; n: INTEGER): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := n = LEN(data);
+  FOR i := 0 TO LEN(data) - 1 DO same := same & (a[i] = data[i]) END
+RETURN same
+END Same;
+
+(* One value and its text, in both directions: with whole values, in one array, and from the middle of an array. *)
+PROCEDURE Both(kind: INTEGER; data: BYTES; text: STRING);
+VAR a, out: Wide; part: Bytes.Range; back: BYTES; n, at: INTEGER;
+BEGIN
+  ASSERT(R.Encode(kind, data) = text);
+  ASSERT(ToText(kind, data) = text);
+  Fill(a, data, 0, part); ASSERT(Encode(kind, a, part, a, n) = E.Ok);
+  ASSERT(Same(a, Text.Encode(text), n));
+  part.count := n; ASSERT(Decode(kind, a, part, a, n, at) = E.Ok); ASSERT(Same(a, data, n) & (at = -1));
+  Fill(a, data, 1 + LEN(data) MOD 97, part); ASSERT(Encode(kind, a, part, out, n) = E.Ok);
+  ASSERT(Same(out, Text.Encode(text), n));
+  Fill(a, Text.Encode(text), 1 + LEN(data) MOD 97, part); ASSERT(Decode(kind, a, part, a, n, at) = E.Ok);
+  ASSERT(Same(a, data, n) & (at = -1));
+  ASSERT(FromText(kind, text, back, at) = E.Ok); ASSERT((back = data) & (at = -1))
+END Both;
+
+PROCEDURE Case(data: BYTES; hex, base64, base64url: STRING);
+VAR back: BYTES; at: INTEGER;
+BEGIN
+  Both(R.Hex, data, Text.LowerASCII(hex)); ASSERT(S.FromHex(hex, back, at) = E.Ok); ASSERT(back = data);
+  Both(R.Base64, data, base64); Both(R.Base64Url, data, base64url)
+END Case;
+
+PROCEDURE Untouched(a: Wide): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := TRUE; FOR i := 0 TO Room - 1 DO same := same & (a[i] = 99) END
+RETURN same
+END Untouched;
+
+(* A text that may be wrong. Every way to read it gives the same as the second implementation. *)
+PROCEDURE Read(kind: INTEGER; text: STRING): INTEGER;
+VAR a, out: Wide; part: Bytes.Range; bytes, want, got, was: BYTES; status, place, at, n, i, start: INTEGER;
+BEGIN
+  status := R.Decode(kind, text, want, place);
+  was := BYTES("before"::bytes); got := was;
+  ASSERT(FromText(kind, text, got, at) = status); ASSERT(at = place);
+  IF status = E.Ok THEN ASSERT(got = want) ELSE ASSERT(got = was) END;
+  bytes := Text.Encode(text); start := LEN(bytes) MOD 5; Fill(a, bytes, start, part); IF place >= 0 THEN INC(place, start) END;
+  n := -7; FOR i := 0 TO Room - 1 DO out[i] := 99 END;
+  ASSERT(Decode(kind, a, part, out, n, at) = status); ASSERT(at = place);
+  IF status = E.Ok THEN ASSERT(Same(out, want, n)) ELSE ASSERT((n = -7) & Untouched(out)) END
+RETURN status
+END Read;
+
+PROCEDURE Pick(VAR r: Random.State; bound: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN ASSERT(Random.Below(r, bound, n))
+RETURN n
+END Pick;
+
+(* Sizes near the blocks of Encoding.Strings, 768 bytes, are as frequent as short ones. *)
+PROCEDURE Size(VAR r: Random.State): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := Pick(r, 12); IF Pick(r, 3) = 0 THEN n := 768 * (1 + Pick(r, 3)) + Pick(r, 9) - 4 END
+RETURN n
+END Size;
+
+PROCEDURE Damaged(VAR r: Random.State; text: STRING): STRING;
+CONST Marks = "=+/-_=AZ09gG \né=";
+VAR at, cut: INTEGER; left, right: STRING;
+BEGIN
+  at := Pick(r, LEN(text) + 1); cut := Pick(r, 3); IF Pick(r, 2) = 0 THEN at := LEN(text) - Pick(r, 5) END;
+  IF at < 0 THEN at := 0 END; IF cut > LEN(text) - at THEN cut := LEN(text) - at END;
+  ASSERT(Text.Substr(text, 0, at, left) & Text.Substr(text, at + cut, LEN(text) - at - cut, right));
+  IF Pick(r, 4) # 0 THEN left := left + STR(Marks[Pick(r, LEN(Marks))]) END;
+  IF Pick(r, 4) = 0 THEN left := left + "=" END
+RETURN left + right
+END Damaged;
+
+(* Another digit at the end, which often leaves bits that belong to no byte. *)
+PROCEDURE Turned(VAR r: Random.State; text: STRING): STRING;
+CONST Digits = "BCDEFGHabcdef0123456789";
+VAR at: INTEGER; left, right: STRING;
+BEGIN
+  at := LEN(text) - 1; WHILE (at > 0) & (text[at] = "=") DO DEC(at) END;
+  IF at >= 0 THEN
+    ASSERT(Text.Substr(text, 0, at, left) & Text.Substr(text, at + 1, LEN(text) - at - 1, right));
+    left := left + STR(Digits[Pick(r, LEN(Digits))])
+  END
+RETURN left + right
+END Turned;
+
+(* Base64 that ends exactly where a block of Encoding.Strings does, and goes on. *)
+PROCEDURE Joined;
+VAR r: Random.State; one: ARRAY 1 OF BYTE; data: BYTES; text: STRING; i: INTEGER;
+BEGIN
+  Random.Seed(r, 1); one[0] := 65;
+  FOR i := 1 TO 767 DO
+    data := data + BYTES(one);
+    IF i >= 766 THEN
+      text := R.Encode(R.Base64, data); ASSERT(LEN(text) = 1024);
+      ASSERT(Read(R.Base64, text + "QUFB") = E.InvalidPadding); ASSERT(Read(R.Base64, Turned(r, text) + "QUFB") = E.NonCanonical);
+      ASSERT(Read(R.Base64, text) = E.Ok)
+    END
+  END
+END Joined;
+
+PROCEDURE Compare(seed, count: INTEGER);
+VAR r: Random.State; one: ARRAY 1 OF BYTE; data: BYTES; text: STRING; i, k, kind, size, status: INTEGER; seen: ARRAY 7 OF INTEGER;
+BEGIN
+  Random.Seed(r, seed); FOR i := 0 TO 6 DO seen[i] := 0 END;
+  FOR i := 1 TO count DO
+    kind := i MOD 3; data := BYTES(""::bytes);
+    size := Size(r);
+    FOR k := 1 TO size DO one[0] := Pick(r, 256); data := data + BYTES(one) END;
+    text := R.Encode(kind, data); Both(kind, data, text);
+    INC(seen[Read(kind, Turned(r, text))]);
+    FOR k := 1 TO 3 DO text := Damaged(r, text); status := Read(kind, text); INC(seen[status]) END
+  END;
+  text := Text.FromInt(count) + " values and " + Text.FromInt(4 * count) + " texts are the same. By status:";
+  FOR i := 0 TO 6 DO text := text + " " + Text.FromInt(seen[i]) END;
+  ASSERT(Console.PrintLine(text) = IO.Ok);
+  FOR i := 0 TO 6 DO ASSERT((count < 200) OR (i = E.InvalidRange) OR (i = E.NoSpace) OR (seen[i] > count DIV 20)) END
+END Compare;
+
+PROCEDURE Argument(i, default: INTEGER): INTEGER;
+VAR s: STRING; bad: INTEGER;
+BEGIN IF Process.Argument(i, s) = Process.Ok THEN ASSERT(Text.ParseInt(s, default, bad) = 0) END
+RETURN default
+END Argument;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  ASSERT((S.Ok = E.Ok) & (S.InvalidRange = E.InvalidRange) & (S.NoSpace = E.NoSpace) & (S.InvalidDigit = E.InvalidDigit)
+         & (S.Incomplete = E.Incomplete) & (S.InvalidPadding = E.InvalidPadding) & (S.NonCanonical = E.NonCanonical));
+  IF Argument(1, 0) = 0 THEN Cases.All(Case); Joined END;
+  Compare(Argument(0, 20261227), Argument(1, 300))
+RETURN 0
+END main;
+END Main.

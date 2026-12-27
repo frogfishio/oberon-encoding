@@ -1,0 +1,20 @@
+(** The statuses that all codecs of this library return. The codecs themselves are in Encoding.Strings, for BYTES and STRING, and in
+    Encoding.Hex, Encoding.Base64 and Encoding.Base64Url, for arrays and without a heap. *)
+MODULE Encoding;
+
+CONST
+  (** Done. All other statuses are errors, and nothing has changed but `errorAt`. *)
+  Ok* = 0;
+  (** The part does not lie inside the array. *)
+  InvalidRange* = 1;
+  (** The result does not fit in the array. Try again with a larger one. *)
+  NoSpace* = 2;
+  (** A character that this encoding does not use. Blanks and line breaks count too. *)
+  InvalidDigit* = 3;
+  (** A digit or a "=" is missing at the end. *)
+  Incomplete* = 4;
+  (** A "=" that does not belong there, or something after the end. *)
+  InvalidPadding* = 5;
+  (** The last digit has bits that belong to no byte. They must be zero, so that there is only one text for the same bytes. *)
+  NonCanonical* = 6;
+END Encoding.

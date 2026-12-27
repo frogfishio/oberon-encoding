@@ -1,0 +1,368 @@
+MODULE Main;
+IMPORT Bytes, E := Encoding, H := Encoding.Hex, B := Encoding.Base64, U := Encoding.Base64Url;
+
+CONST Max = 9223372036854775807;
+TYPE Buffer = ARRAY 512 OF BYTE;
+     Text = ARRAY 513 OF CHAR;
+
+(* The three codecs for the first `used` bytes of an array. *)
+PROCEDURE HEncode(src: ARRAY OF BYTE; used: INTEGER; VAR dst: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN part.count := used
+RETURN H.Encode(src, part, dst, n)
+END HEncode;
+
+PROCEDURE BEncode(src: ARRAY OF BYTE; used: INTEGER; VAR dst: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN part.count := used
+RETURN B.Encode(src, part, dst, n)
+END BEncode;
+
+PROCEDURE UEncode(src: ARRAY OF BYTE; used: INTEGER; VAR dst: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN part.count := used
+RETURN U.Encode(src, part, dst, n)
+END UEncode;
+
+PROCEDURE HDecode(src: ARRAY OF BYTE; used: INTEGER; VAR dst: ARRAY OF BYTE; VAR n, at: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN part.count := used
+RETURN H.Decode(src, part, dst, n, at)
+END HDecode;
+
+PROCEDURE BDecode(src: ARRAY OF BYTE; used: INTEGER; VAR dst: ARRAY OF BYTE; VAR n, at: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN part.count := used
+RETURN B.Decode(src, part, dst, n, at)
+END BDecode;
+
+PROCEDURE UDecode(src: ARRAY OF BYTE; used: INTEGER; VAR dst: ARRAY OF BYTE; VAR n, at: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN part.count := used
+RETURN U.Decode(src, part, dst, n, at)
+END UDecode;
+
+PROCEDURE Put(VAR dst: Buffer; text: ARRAY OF CHAR): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := 0;
+  WHILE text[n] # 0X DO dst[n] := ORD(text[n]); INC(n) END
+RETURN n
+END Put;
+
+PROCEDURE Compare(data: ARRAY OF BYTE; n: INTEGER; expected: ARRAY OF CHAR);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO n-1 DO ASSERT(data[i] = ORD(expected[i])) END;
+  ASSERT(expected[n] = 0X)
+END Compare;
+
+PROCEDURE Reject(text: ARRAY OF CHAR; expected, pos: INTEGER);
+VAR raw, copy: Buffer; n, at, i, used: INTEGER;
+BEGIN
+  used := Put(raw, text); copy := raw; n := 77; at := 88;
+  ASSERT(BDecode(raw, used, raw, n, at) = expected);
+  ASSERT((at = pos) & (n = 77));
+  FOR i := 0 TO LEN(raw)-1 DO ASSERT(raw[i] = copy[i]) END
+END Reject;
+
+(* The place of c among the digits, or -1. *)
+PROCEDURE Place(digits: ARRAY OF CHAR; c: INTEGER): INTEGER;
+VAR i, place: INTEGER;
+BEGIN i := 0; place := -1; WHILE digits[i] # 0X DO IF ORD(digits[i]) = c THEN place := i END; INC(i) END
+RETURN place
+END Place;
+
+(* Each of the 256 bytes as a digit: its value if it is in the alphabet, and an error if not. *)
+PROCEDURE Alphabets;
+VAR t: Text; raw, out: Buffer; c, place, n, at, wanted: INTEGER;
+BEGIN
+  FOR c := 0 TO 255 DO
+    t := "0123456789abcdef"; place := Place(t, c); t := "0123456789ABCDEF"; IF place < 0 THEN place := Place(t, c) END;
+    raw[0] := 48; raw[1] := c; at := 88;
+    IF place >= 0 THEN ASSERT(HDecode(raw, 2, out, n, at) = E.Ok); ASSERT((n = 1) & (out[0] = place))
+    ELSE ASSERT(HDecode(raw, 2, out, n, at) = E.InvalidDigit); ASSERT(at = 1) END;
+    raw[0] := c; raw[1] := 65; raw[2] := 65; raw[3] := 65; wanted := E.InvalidDigit; IF c = 61 THEN wanted := E.InvalidPadding END;
+    t := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; place := Place(t, c); at := 88;
+    IF place >= 0 THEN ASSERT(BDecode(raw, 4, out, n, at) = E.Ok); ASSERT((n = 3) & (out[0] = place * 4) & (out[1] = 0) & (out[2] = 0))
+    ELSE ASSERT(BDecode(raw, 4, out, n, at) = wanted); ASSERT(at = 0) END;
+    t := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"; place := Place(t, c); at := 88;
+    IF place >= 0 THEN ASSERT(UDecode(raw, 4, out, n, at) = E.Ok); ASSERT((n = 3) & (out[0] = place * 4) & (out[1] = 0) & (out[2] = 0))
+    ELSE ASSERT(UDecode(raw, 4, out, n, at) = wanted); ASSERT(at = 0) END
+  END
+END Alphabets;
+
+PROCEDURE Malformed;
+VAR t: Text; raw: Buffer; short: ARRAY 1 OF BYTE; n, at, i: INTEGER;
+BEGIN
+  t := "="; Reject(t, E.InvalidPadding, 0);
+  t := "Z==="; Reject(t, E.InvalidPadding, 1);
+  t := "Zg="; Reject(t, E.Incomplete, 3);
+  t := "Zg"; Reject(t, E.Incomplete, 2);
+  t := "Zm8"; Reject(t, E.Incomplete, 3);
+  t := "Zg=A"; Reject(t, E.InvalidPadding, 3);
+  t := "Zg==="; Reject(t, E.InvalidPadding, 4);
+  t := "Zm8=AAAA"; Reject(t, E.InvalidPadding, 4);
+  t := "Zh=="; Reject(t, E.NonCanonical, 1);
+  (* The place is that of the first error, also if a later character is wrong as well. *)
+  t := "aB=="; Reject(t, E.NonCanonical, 1); t := "aB==x"; Reject(t, E.NonCanonical, 1);
+  t := "aB="; Reject(t, E.NonCanonical, 1); t := "aB=x"; Reject(t, E.NonCanonical, 1); t := "aGF=x"; Reject(t, E.NonCanonical, 2);
+  t := "aA==x"; Reject(t, E.InvalidPadding, 4); t := "aGE=x"; Reject(t, E.InvalidPadding, 4);
+  t := "Zm9="; Reject(t, E.NonCanonical, 2);
+  t := "Zm9v____"; Reject(t, E.InvalidDigit, 4);
+  t := "Zm9v YQ="; Reject(t, E.InvalidDigit, 4);
+  t := "Zm9v-"; Reject(t, E.InvalidDigit, 4);
+  n := 99; short[0] := 123;
+  t := "001122gg"; i := Put(raw, t);
+  ASSERT(HDecode(raw, i, short, n, at) = E.InvalidDigit); ASSERT(at = 6);
+  ASSERT(HDecode(raw, 5, short, n, at) = E.Incomplete); ASSERT(at = 5);
+  raw[7] := 255;
+  ASSERT(BDecode(raw, i, short, n, at) = E.InvalidDigit); ASSERT(at = 7);
+  ASSERT(BDecode(raw, Max, short, n, at) = E.InvalidRange); ASSERT(at = -1);
+  ASSERT(HDecode(raw, -1, short, n, at) = E.InvalidRange); ASSERT(at = -1);
+  ASSERT(BEncode(raw, -Max-1, short, n) = E.InvalidRange);
+  ASSERT(HEncode(raw, Max, short, n) = E.InvalidRange);
+  ASSERT((n = 99) & (short[0] = 123))
+END Malformed;
+
+(* A part in the middle: only its bytes count, and errorAt counts from the start of the array. *)
+PROCEDURE Middle;
+VAR t: Text; raw, out: Buffer; part: Bytes.Range; n, at, i: INTEGER;
+BEGIN
+  t := "!!Zm9v!!"; i := Put(raw, t); part.start := 2; part.count := 4;
+  ASSERT(B.Decode(raw, part, out, n, at) = E.Ok); t := "foo"; ASSERT(at = -1); Compare(out, n, t);
+  ASSERT(U.Decode(raw, part, out, n, at) = E.Ok); Compare(out, n, t);
+  ASSERT(B.Encode(raw, part, out, n) = E.Ok); t := "Wm05dg=="; Compare(out, n, t);
+  ASSERT(U.Encode(raw, part, out, n) = E.Ok); t := "Wm05dg"; Compare(out, n, t);
+  ASSERT(H.Encode(raw, part, out, n) = E.Ok); t := "5a6d3976"; Compare(out, n, t);
+  ASSERT(H.Decode(raw, part, out, n, at) = E.InvalidDigit); ASSERT(at = 2);
+  part.count := 5;
+  ASSERT(B.Decode(raw, part, out, n, at) = E.InvalidDigit); ASSERT(at = 6);
+  ASSERT(U.Decode(raw, part, out, n, at) = E.InvalidDigit); ASSERT(at = 6);
+  part.count := 3;
+  ASSERT(B.Decode(raw, part, out, n, at) = E.Incomplete); ASSERT(at = 5);
+  part.start := LEN(raw) - 2;
+  ASSERT(B.Decode(raw, part, out, n, at) = E.InvalidRange); ASSERT(at = -1);
+  ASSERT(H.Decode(raw, part, out, n, at) = E.InvalidRange); ASSERT(U.Encode(raw, part, out, n) = E.InvalidRange);
+  t := "xx5a6d"; i := Put(raw, t); part.start := 2; part.count := 4;        (* read in place, from further on *)
+  ASSERT(H.Decode(raw, part, raw, n, at) = E.Ok); t := "Zm"; Compare(raw, n, t)
+END Middle;
+
+PROCEDURE Capacity;
+VAR raw: Buffer; short: ARRAY 3 OF BYTE; exact: ARRAY 4 OF BYTE;
+    plain: ARRAY 2 OF BYTE; small: ARRAY 1 OF BYTE;
+    n, at, i: INTEGER;
+BEGIN
+  raw[0] := 10; raw[1] := 255;
+  FOR i := 0 TO 2 DO short[i] := 88 END;
+  n := 17; small[0] := 75;
+  ASSERT(HEncode(raw, 2, short, n) = E.NoSpace);
+  ASSERT(BEncode(raw, 2, short, n) = E.NoSpace);
+  ASSERT(n = 17);
+  FOR i := 0 TO 2 DO ASSERT(short[i] = 88) END;
+  ASSERT(HEncode(raw, 2, exact, n) = E.Ok); ASSERT(n = 4);
+  ASSERT((exact[0] = 48) & (exact[1] = 97) & (exact[2] = 102) & (exact[3] = 102));
+  exact[1] := 65; exact[2] := 70;
+  ASSERT(HDecode(exact, 4, small, n, at) = E.NoSpace);
+  ASSERT((at = -1) & (n = 4) & (small[0] = 75));
+  ASSERT(HDecode(exact, 4, plain, n, at) = E.Ok);
+  ASSERT((at = -1) & (n = 2) & (plain[0] = 10) & (plain[1] = 255));
+  ASSERT(BEncode(raw, 2, exact, n) = E.Ok); ASSERT(n = 4);
+  ASSERT(BDecode(exact, 4, small, n, at) = E.NoSpace);
+  ASSERT((at = -1) & (n = 4) & (small[0] = 75));
+  ASSERT(BDecode(exact, 4, plain, n, at) = E.Ok);
+  ASSERT((at = -1) & (n = 2) & (plain[0] = 10) & (plain[1] = 255))
+END Capacity;
+
+PROCEDURE Tail;
+VAR data, out: Buffer; n, at, i: INTEGER;
+BEGIN
+  data[0] := 255; data[1] := 42;
+  FOR i := 0 TO LEN(out)-1 DO out[i] := 17 END;
+  ASSERT(BEncode(data, 1, out, n) = E.Ok);
+  ASSERT((n = 4) & (out[0] = 47) & (out[1] = 119) & (out[2] = 61) & (out[3] = 61));
+  FOR i := 4 TO LEN(out)-1 DO ASSERT(out[i] = 17) END;
+  ASSERT(BDecode(out, n, data, n, at) = E.Ok);
+  ASSERT((n = 1) & (data[0] = 255) & (data[1] = 42));
+  ASSERT(HEncode(data, 1, out, n) = E.Ok);
+  ASSERT((n = 2) & (out[2] = 61));
+  ASSERT(HDecode(out, n, data, n, at) = E.Ok);
+  ASSERT((n = 1) & (data[0] = 255) & (data[1] = 42))
+END Tail;
+
+PROCEDURE RoundTrip;
+VAR data: Buffer; i, size, n, at: INTEGER;
+BEGIN
+  FOR size := 0 TO 256 DO
+    FOR i := 0 TO size-1 DO data[i] := i END;
+    ASSERT(BEncode(data, size, data, n) = E.Ok);
+    ASSERT(n = ((size+2) DIV 3)*4);
+    ASSERT(BDecode(data, n, data, n, at) = E.Ok);
+    ASSERT((at = -1) & (n = size));
+    FOR i := 0 TO size-1 DO ASSERT(data[i] = i) END;
+    ASSERT(UEncode(data, size, data, n) = E.Ok);
+    ASSERT(n = (size DIV 3)*4 + ((size MOD 3)*4 + 2) DIV 3);
+    ASSERT(UDecode(data, n, data, n, at) = E.Ok);
+    ASSERT((at = -1) & (n = size));
+    FOR i := 0 TO size-1 DO ASSERT(data[i] = i) END;
+    ASSERT(HEncode(data, size, data, n) = E.Ok);
+    ASSERT(n = 2*size);
+    ASSERT(HDecode(data, n, data, n, at) = E.Ok);
+    ASSERT((at = -1) & (n = size));
+    FOR i := 0 TO size-1 DO ASSERT(data[i] = i) END
+  END
+END RoundTrip;
+
+PROCEDURE UrlReject(text: ARRAY OF CHAR; expected, pos: INTEGER);
+VAR raw, original: Buffer; n, at, used, i: INTEGER;
+BEGIN
+  used := Put(raw, text); original := raw; n := 77; at := 88;
+  ASSERT(UDecode(raw, used, raw, n, at) = expected);
+  ASSERT((n = 77) & (at = pos));
+  FOR i := 0 TO LEN(raw)-1 DO ASSERT(raw[i] = original[i]) END
+END UrlReject;
+
+PROCEDURE UrlCases;
+VAR t: Text; raw, out: Buffer; one: ARRAY 1 OF BYTE; exact: ARRAY 2 OF BYTE;
+    n, at, used, i: INTEGER;
+BEGIN
+  t := "="; UrlReject(t, E.InvalidPadding, 0);
+  t := "Zg="; UrlReject(t, E.InvalidPadding, 2);
+  t := "Zm9v="; UrlReject(t, E.InvalidPadding, 4);
+  t := "+w"; UrlReject(t, E.InvalidDigit, 0);
+  t := "_ /"; UrlReject(t, E.InvalidDigit, 1);
+  t := "_w/"; UrlReject(t, E.InvalidDigit, 2);
+  t := "A"; UrlReject(t, E.Incomplete, 1);
+  t := "Zm9vA"; UrlReject(t, E.Incomplete, 5);
+  t := "Zh"; UrlReject(t, E.NonCanonical, 1);
+  t := "Zm9"; UrlReject(t, E.NonCanonical, 2);
+  t := "-_8"; used := Put(raw, t);
+  FOR i := 0 TO LEN(out)-1 DO out[i] := 99 END;
+  n := 77; at := 88;
+  ASSERT(UDecode(raw, used, out, n, at) = E.Ok);
+  ASSERT((n = 2) & (at = -1) & (out[0] = 251) & (out[1] = 255));
+  FOR i := 2 TO LEN(out)-1 DO ASSERT(out[i] = 99) END;
+  ASSERT(UEncode(out, n, raw, n) = E.Ok);
+  t := "-_8"; Compare(raw, n, t);
+  t := "-_8"; used := Put(raw, t); one[0] := 123; n := 77; at := 88;
+  ASSERT(UDecode(raw, used, one, n, at) = E.NoSpace);
+  ASSERT((n = 77) & (at = -1) & (one[0] = 123));
+  t := "-_9"; used := Put(raw, t);
+  ASSERT(UDecode(raw, used, one, n, at) = E.NonCanonical);
+  ASSERT((n = 77) & (at = 2) & (one[0] = 123));
+  t := "Zh"; used := Put(raw, t);
+  ASSERT(UDecode(raw, used, one, n, at) = E.NonCanonical);
+  ASSERT((n = 77) & (at = 1) & (one[0] = 123));
+  ASSERT(UDecode(raw, Max, one, n, at) = E.InvalidRange);
+  ASSERT((n = 77) & (at = -1) & (one[0] = 123));
+  ASSERT(UDecode(raw, -1, one, n, at) = E.InvalidRange);
+  ASSERT((n = 77) & (at = -1) & (one[0] = 123));
+  raw[0] := 255; exact[0] := 17; exact[1] := 17;
+  ASSERT(UEncode(raw, 1, one, n) = E.NoSpace);
+  ASSERT((n = 77) & (one[0] = 123));
+  ASSERT(UEncode(raw, 1, exact, n) = E.Ok);
+  ASSERT((n = 2) & (exact[0] = 95) & (exact[1] = 119));
+  n := 77; ASSERT(UEncode(raw, Max, exact, n) = E.InvalidRange);
+  ASSERT((n = 77) & (exact[0] = 95) & (exact[1] = 119))
+END UrlCases;
+
+PROCEDURE Preflight(): INTEGER;
+VAR raw: Buffer; one: ARRAY 1 OF BYTE; exact: ARRAY 2 OF BYTE;
+    n, at, status, result: INTEGER;
+BEGIN
+  result := 0; raw[0] := 90; raw[1] := 104; one[0] := 71; n := 77; at := 88;
+  status := UDecode(raw, 2, one, n, at);
+  IF (status # E.NonCanonical) OR (n # 77) OR (at # 1) OR (one[0] # 71) THEN result := 41 END;
+  raw[0] := 255; n := 77; one[0] := 71;
+  status := UEncode(raw, 1, one, n);
+  IF (status # E.NoSpace) OR (n # 77) OR (one[0] # 71) THEN IF result = 0 THEN result := 42 END END;
+  status := UEncode(raw, 1, exact, n);
+  IF (status # E.Ok) OR (n # 2) OR (exact[0] # 95) OR (exact[1] # 119) THEN IF result = 0 THEN result := 42 END END;
+  RETURN result
+END Preflight;
+
+PROCEDURE main(): INTEGER;
+VAR data, encoded: Buffer; t: Text; n, size, i, status: INTEGER;
+BEGIN
+  status := Preflight();
+  IF status = 0 THEN
+  Alphabets; Malformed; Middle; Capacity; Tail; RoundTrip; UrlCases;
+  t := "foobar"; size := Put(data, t);
+  ASSERT(BEncode(data, size, encoded, n) = E.Ok);
+  t := "Zm9vYmFy"; Compare(encoded, n, t);
+  FOR i := 0 TO 255 DO data[i] := i END;
+  ASSERT(HEncode(data, 0, encoded, n) = E.Ok);
+  t := ""; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 0, encoded, n) = E.Ok);
+  t := ""; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 0, encoded, n) = E.Ok);
+  t := ""; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 1, encoded, n) = E.Ok);
+  t := "00"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 1, encoded, n) = E.Ok);
+  t := "AA=="; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 1, encoded, n) = E.Ok);
+  t := "AA"; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 2, encoded, n) = E.Ok);
+  t := "0001"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 2, encoded, n) = E.Ok);
+  t := "AAE="; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 2, encoded, n) = E.Ok);
+  t := "AAE"; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 3, encoded, n) = E.Ok);
+  t := "000102"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 3, encoded, n) = E.Ok);
+  t := "AAEC"; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 3, encoded, n) = E.Ok);
+  t := "AAEC"; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 4, encoded, n) = E.Ok);
+  t := "00010203"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 4, encoded, n) = E.Ok);
+  t := "AAECAw=="; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 4, encoded, n) = E.Ok);
+  t := "AAECAw"; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 5, encoded, n) = E.Ok);
+  t := "0001020304"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 5, encoded, n) = E.Ok);
+  t := "AAECAwQ="; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 5, encoded, n) = E.Ok);
+  t := "AAECAwQ"; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 6, encoded, n) = E.Ok);
+  t := "000102030405"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 6, encoded, n) = E.Ok);
+  t := "AAECAwQF"; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 6, encoded, n) = E.Ok);
+  t := "AAECAwQF"; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 31, encoded, n) = E.Ok);
+  t := "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 31, encoded, n) = E.Ok);
+  t := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg=="; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 31, encoded, n) = E.Ok);
+  t := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg"; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 127, encoded, n) = E.Ok);
+  t := "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 127, encoded, n) = E.Ok);
+  t := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fg=="; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 127, encoded, n) = E.Ok);
+  t := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fg"; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 254, encoded, n) = E.Ok);
+  t := "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfd"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 254, encoded, n) = E.Ok);
+  t := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P0="; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 254, encoded, n) = E.Ok);
+  t := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P0"; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 255, encoded, n) = E.Ok);
+  t := "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfe"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 255, encoded, n) = E.Ok);
+  t := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+"; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 255, encoded, n) = E.Ok);
+  t := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P3-"; Compare(encoded, n, t);
+  ASSERT(HEncode(data, 256, encoded, n) = E.Ok);
+  t := "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"; Compare(encoded, n, t);
+  ASSERT(BEncode(data, 256, encoded, n) = E.Ok);
+  t := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="; Compare(encoded, n, t);
+  ASSERT(UEncode(data, 256, encoded, n) = E.Ok);
+  t := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P3-_w"; Compare(encoded, n, t);
+  END;
+RETURN status END main;
+END Main.

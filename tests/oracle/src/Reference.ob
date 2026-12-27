@@ -1,0 +1,99 @@
+MODULE Reference;
+(* The three encodings once more, from RFC 4648 and the README, sharing nothing with the library.
+   Encoding cuts one long row of bits into digits. Decoding walks a small table of states, and a text is canonical
+   if encoding the result gives it back. *)
+CONST
+  Hex* = 0; Base64* = 1; Base64Url* = 2;
+  Ok = 0; InvalidDigit = 3; Incomplete = 4; InvalidPadding = 5; NonCanonical = 6;
+  OnePad = 4; End = 5;
+
+PROCEDURE Alphabet(kind: INTEGER): STRING;
+VAR s: STRING;
+BEGIN
+  IF kind = Hex THEN s := "0123456789abcdef"
+  ELSE
+    s := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    IF kind = Base64 THEN s := s + "+/" ELSE s := s + "-_" END
+  END
+RETURN s
+END Alphabet;
+
+PROCEDURE Width(kind: INTEGER): INTEGER;
+VAR w: INTEGER;
+BEGIN w := 6; IF kind = Hex THEN w := 4 END
+RETURN w
+END Width;
+
+PROCEDURE Bit(data: BYTES; i: INTEGER): INTEGER;
+VAR b, k: INTEGER;
+BEGIN
+  b := 0; IF i DIV 8 < LEN(data) THEN b := data[i DIV 8] END;
+  FOR k := i MOD 8 TO 6 DO b := b DIV 2 END
+RETURN b MOD 2
+END Bit;
+
+PROCEDURE Encode*(kind: INTEGER; data: BYTES): STRING;
+VAR text, alphabet: STRING; at, k, digit: INTEGER;
+BEGIN
+  alphabet := Alphabet(kind); at := 0;
+  WHILE at < 8 * LEN(data) DO
+    digit := 0; FOR k := 0 TO Width(kind) - 1 DO digit := 2 * digit + Bit(data, at + k) END;
+    text := text + STR(alphabet[digit]); INC(at, Width(kind))
+  END;
+  IF kind = Base64 THEN WHILE LEN(text) MOD 4 # 0 DO text := text + "=" END END
+RETURN text
+END Encode;
+
+PROCEDURE Digit(kind: INTEGER; alphabet: STRING; c: CHAR): INTEGER;
+VAR i, digit: INTEGER;
+BEGIN
+  digit := -1;
+  IF (kind = Hex) & (c >= "A") & (c <= "F") THEN c := CHR(ORD(c) + 32) END;
+  FOR i := 0 TO LEN(alphabet) - 1 DO IF alphabet[i] = c THEN digit := i END END
+RETURN digit
+END Digit;
+
+(* The states 0 to 3 count the digits of the group. After a pad comes OnePad, if one more has to follow, or End. *)
+PROCEDURE Step(kind, state: INTEGER; isPad, isDigit: BOOLEAN; VAR status: INTEGER): INTEGER;
+VAR next: INTEGER;
+BEGIN
+  next := state; status := Ok;
+  IF state >= OnePad THEN
+    IF isPad & (state = OnePad) THEN next := End ELSE status := InvalidPadding END
+  ELSIF isDigit THEN next := (state + 1) MOD 4
+  ELSIF isPad & (kind # Hex) THEN
+    IF (kind = Base64) & (state = 2) THEN next := OnePad
+    ELSIF (kind = Base64) & (state = 3) THEN next := End
+    ELSE status := InvalidPadding END
+  ELSE status := InvalidDigit END
+RETURN next
+END Step;
+
+PROCEDURE Decode*(kind: INTEGER; text: STRING; VAR data: BYTES; VAR errorAt: INTEGER): INTEGER;
+VAR one: ARRAY 1 OF BYTE; none: BYTES; alphabet, plain: STRING; i, k, digit, digits, state, status, value, bits, power: INTEGER;
+BEGIN
+  alphabet := Alphabet(kind); data := none; state := 0; status := Ok; errorAt := -1; digits := 0; value := 0; bits := 0; i := 0;
+  WHILE (i < LEN(text)) & (status = Ok) DO
+    digit := Digit(kind, alphabet, text[i]); state := Step(kind, state, text[i] = "=", digit >= 0, status);
+    IF status # Ok THEN errorAt := i
+    ELSIF digit >= 0 THEN
+      INC(digits); power := 1; FOR k := 1 TO Width(kind) DO power := power * 2 END;
+      value := value * power + digit; INC(bits, Width(kind));
+      IF bits >= 8 THEN
+        DEC(bits, 8); power := 1; FOR k := 1 TO bits DO power := power * 2 END;
+        one[0] := value DIV power; data := data + BYTES(one); value := value MOD power
+      END
+    END;
+    IF (status = Ok) & (text[i] = "=") & (value # 0) THEN status := NonCanonical; errorAt := digits - 1 END;
+    INC(i)
+  END;
+  IF status = Ok THEN
+    IF (kind = Hex) & ODD(state) OR (kind = Base64) & (state # 0) & (state # End) OR (kind = Base64Url) & (state = 1) THEN
+      status := Incomplete; errorAt := LEN(text)
+    ELSIF kind # Hex THEN
+      plain := Encode(kind, data); IF plain # text THEN status := NonCanonical; errorAt := digits - 1 END
+    END
+  END
+RETURN status
+END Decode;
+END Reference.

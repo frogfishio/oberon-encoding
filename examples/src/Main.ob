@@ -1,0 +1,25 @@
+MODULE Main;
+(* Bytes as text in three ways, and text from outside that may be wrong. *)
+IMPORT Encoding.Strings, IO, IO.Console, Text;
+
+PROCEDURE Print(line: STRING);
+BEGIN ASSERT(Console.PrintLine(line) = IO.Ok)
+END Print;
+
+PROCEDURE Read(text: STRING);
+VAR data: BYTES; status, at: INTEGER;
+BEGIN
+  status := Strings.FromBase64(text, data, at);
+  IF status = Strings.Ok THEN Print(text + " has " + Text.FromInt(LEN(data)) + " bytes: " + Strings.ToHex(data))
+  ELSE Print(text + ", character " + Text.FromInt(at) + ": " + Strings.Describe(status)) END
+END Read;
+
+PROCEDURE main(): INTEGER;
+VAR data: BYTES;
+BEGIN
+  data := BYTES("any bytes >>?"::bytes);
+  Print(Strings.ToHex(data)); Print(Strings.ToBase64(data)); Print(Strings.ToBase64Url(data));
+  Read("aGVsbG8="); Read("aGVs bG8="); Read("aGVsbG8")
+RETURN 0
+END main;
+END Main.

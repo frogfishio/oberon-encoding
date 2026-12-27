@@ -1,0 +1,140 @@
+(*! Do you want to print a digest or a key, or put bytes into JSON? This is the module, and one import is enough. For an ARRAY OF BYTE
+    write ToHex(BYTES(digest)). *)
+(** Bytes as text and back, for values of type BYTES and STRING: hexadecimal, Base64 and Base64Url. None of them is encryption.
+
+    BYTES and STRING need a heap. A program with `--heap none` can use Encoding.Hex, Encoding.Base64 and Encoding.Base64Url. They are
+    also several times faster for much data. *)
+MODULE Encoding.Strings;
+
+IMPORT Bytes, Managed := Bytes.Managed, E := Encoding, Hex := Encoding.Hex, Base64 := Encoding.Base64,
+  Base64Url := Encoding.Base64Url;
+
+CONST
+  (** The statuses here are those of Encoding, which explains each of them. Describe has them in words. *)
+  Ok* = E.Ok; InvalidRange* = E.InvalidRange; NoSpace* = E.NoSpace; InvalidDigit* = E.InvalidDigit;
+  Incomplete* = E.Incomplete; InvalidPadding* = E.InvalidPadding; NonCanonical* = E.NonCanonical;
+
+  IsHex = 0; IsBase64 = 1; IsBase64Url = 2;
+  (* BYTES and STRING can only be made from pieces, so they go through blocks. Plain has to be a multiple of 3 and Coded twice that:
+     hex fills Coded, Base64 two thirds of it. LIMITS.md#blocks-of-bytes *)
+  Plain = 768; Coded = 2 * Plain;
+
+PROCEDURE EncodeBlock(kind: INTEGER; VAR block: ARRAY OF BYTE; used: INTEGER; VAR coded: ARRAY OF BYTE; VAR n: INTEGER);
+VAR status: INTEGER; part: Bytes.Range;
+BEGIN
+  part.count := used;
+  IF kind = IsHex THEN status := Hex.Encode(block, part, coded, n)
+  ELSIF kind = IsBase64 THEN status := Base64.Encode(block, part, coded, n)
+  ELSE status := Base64Url.Encode(block, part, coded, n) END;
+  ASSERT(status = E.Ok)
+END EncodeBlock;
+
+PROCEDURE Encoded(kind: INTEGER; data: BYTES): STRING;
+VAR block: ARRAY Plain OF BYTE; coded: ARRAY Coded OF BYTE; line: ARRAY Coded + 1 OF CHAR; text: STRING;
+    at, size, used, n, i: INTEGER;
+BEGIN
+  at := 0; size := LEN(data);
+  WHILE at < size DO
+    used := 0;
+    IF size <= Plain THEN block := data; used := size; at := size END;   (* the whole value at once is much faster *)
+    WHILE (used < Plain) & (at < size) DO block[used] := data[at]; INC(used); INC(at) END;
+    EncodeBlock(kind, block, used, coded, n);
+    FOR i := 0 TO n - 1 DO line[i] := CHR(coded[i]) END;
+    line[n] := 0X; text := text + STR(line)
+  END
+RETURN text
+END Encoded;
+
+PROCEDURE DecodeBlock(kind: INTEGER; VAR coded: ARRAY OF BYTE; used: INTEGER; VAR block: ARRAY OF BYTE;
+                      VAR n, wrong: INTEGER): INTEGER;
+VAR status: INTEGER; part: Bytes.Range;
+BEGIN
+  part.count := used;
+  IF kind = IsHex THEN status := Hex.Decode(coded, part, block, n, wrong)
+  ELSIF kind = IsBase64 THEN status := Base64.Decode(coded, part, block, n, wrong)
+  ELSE status := Base64Url.Decode(coded, part, block, n, wrong) END
+RETURN status
+END DecodeBlock;
+
+PROCEDURE Append(VAR data: BYTES; block: ARRAY OF BYTE; n: INTEGER);
+VAR part: BYTES;
+BEGIN ASSERT(Managed.Freeze(block, n, part) = Managed.Ok); data := data + part
+END Append;
+
+PROCEDURE Decoded(kind: INTEGER; text: STRING; VAR data: BYTES; VAR errorAt: INTEGER): INTEGER;
+VAR coded: ARRAY Coded OF BYTE; block: ARRAY Plain OF BYTE; fresh: BYTES;
+    at, size, room, used, n, wrong, status, ch: INTEGER;
+BEGIN
+  status := E.Ok; errorAt := -1; at := 0; size := LEN(text);
+  room := LEN(coded); IF kind # IsHex THEN room := LEN(block) DIV 3 * 4 END;
+  WHILE (status = E.Ok) & (at < size) DO
+    used := 0;
+    WHILE (used < room) & (at + used < size) DO
+      ch := ORD(text[at + used]); IF ch > 127 THEN ch := 128 END;   (* a digit in no alphabet *)
+      coded[used] := ch; INC(used)
+    END;
+    status := DecodeBlock(kind, coded, used, block, n, wrong);
+    IF (status = E.Ok) & (n < Plain) & (at + used < size) THEN
+      status := E.InvalidPadding; wrong := used                    (* the end of Base64 with more text after it *)
+    END;
+    IF status = E.Ok THEN Append(fresh, block, n); INC(at, used)
+    ELSE errorAt := at + wrong END
+  END;
+  IF status = E.Ok THEN data := fresh END
+RETURN status
+END Decoded;
+
+(** The bytes as hexadecimal digits, two for each byte, with small letters. *)
+PROCEDURE ToHex*(data: BYTES): STRING;
+RETURN Encoded(IsHex, data)
+END ToHex;
+
+(** The bytes as Base64 with + and /, and with "=" at the end. For addresses and tokens take ToBase64Url. *)
+PROCEDURE ToBase64*(data: BYTES): STRING;
+RETURN Encoded(IsBase64, data)
+END ToBase64;
+
+(** The bytes as Base64 with - and _, and without "=" at the end, for addresses, file names and tokens. *)
+PROCEDURE ToBase64Url*(data: BYTES): STRING;
+RETURN Encoded(IsBase64Url, data)
+END ToBase64Url;
+
+(** Read hexadecimal digits, small or capital, and set `data` to its bytes. Blanks and a 0x in front are errors.
+
+    The result is a status, and Describe has it in words. If it is not Ok, `data` is unchanged and `errorAt` is the place in the text of
+    the first thing that is wrong, counted from 0. After Ok it is -1. *)
+PROCEDURE FromHex*(text: STRING; VAR data: BYTES; VAR errorAt: INTEGER): INTEGER;
+RETURN Decoded(IsHex, text, data, errorAt)
+END FromHex;
+
+(** Read Base64 with + and /, and with its "=" at the end, and set `data` to its bytes. Blanks and line breaks are errors.
+
+    The result is a status, and Describe has it in words. If it is not Ok, `data` is unchanged and `errorAt` is the place in the text of
+    the first thing that is wrong, counted from 0. After Ok it is -1. *)
+PROCEDURE FromBase64*(text: STRING; VAR data: BYTES; VAR errorAt: INTEGER): INTEGER;
+RETURN Decoded(IsBase64, text, data, errorAt)
+END FromBase64;
+
+(** Read Base64 with - and _, and without "=" at the end, and set `data` to its bytes. Blanks, line breaks and a "=" are errors.
+
+    The result is a status, and Describe has it in words. If it is not Ok, `data` is unchanged and `errorAt` is the place in the text of
+    the first thing that is wrong, counted from 0. After Ok it is -1. *)
+PROCEDURE FromBase64Url*(text: STRING; VAR data: BYTES; VAR errorAt: INTEGER): INTEGER;
+RETURN Decoded(IsBase64Url, text, data, errorAt)
+END FromBase64Url;
+
+(** A status in words, such as "the end is missing". *)
+PROCEDURE Describe*(status: INTEGER): STRING;
+VAR s: STRING;
+BEGIN
+  IF status = E.Ok THEN s := "no error"
+  ELSIF status = E.InvalidRange THEN s := "the part is not inside the array"
+  ELSIF status = E.NoSpace THEN s := "the result does not fit in the array"
+  ELSIF status = E.InvalidDigit THEN s := "a character that this encoding does not use"
+  ELSIF status = E.Incomplete THEN s := "the end is missing"
+  ELSIF status = E.InvalidPadding THEN s := "a padding character or the end is in the wrong place"
+  ELSIF status = E.NonCanonical THEN s := "the last digit has bits that belong to no byte"
+  ELSE s := "an unknown status" END
+RETURN s
+END Describe;
+END Encoding.Strings.

@@ -1,0 +1,87 @@
+(** Hexadecimal: two digits for each byte, as for digests and keys. It writes small letters and reads small and capital ones.
+
+    For arrays of bytes, and without a heap. For BYTES and STRING there is Encoding.Strings. The statuses are in Encoding. *)
+MODULE Encoding.Hex;
+IMPORT Bytes, E := Encoding;
+
+(* Digit and Value of everything, filled once, before main. LIMITS.md#fixed-by-the-standard *)
+VAR digit: ARRAY 16 OF BYTE; value: ARRAY 256 OF INTEGER;
+
+PROCEDURE Digit(n: INTEGER): INTEGER;
+VAR c: INTEGER;
+BEGIN
+  IF n < 10 THEN c := 48 + n ELSE c := 87 + n END
+RETURN c
+END Digit;
+
+PROCEDURE Value(c: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF (c >= 48) & (c <= 57) THEN n := c - 48
+  ELSIF (c >= 65) & (c <= 70) THEN n := c - 55
+  ELSIF (c >= 97) & (c <= 102) THEN n := c - 87
+  ELSE n := -1 END
+RETURN n
+END Value;
+
+(** Write the bytes of `src` inside `part` as text to the start of `dst`. `written` is the length of the text, `2 * part.count`.
+    There is no zero at the end. `src` and `dst` may be the same array if the part starts at 0, but must not overlap otherwise.
+
+    Statuses: InvalidRange if the part is not inside `src`, and NoSpace. If the status is not Ok, `dst` and `written` are unchanged. *)
+PROCEDURE Encode*(src: ARRAY OF BYTE; part: Bytes.Range; VAR dst: ARRAY OF BYTE; VAR written: INTEGER): INTEGER;
+VAR start, count, i, j, b, status: INTEGER;
+BEGIN
+  start := part.start; count := part.count;
+  (* Bytes.ValidRange written out: so the compiler sees that no index leaves src, and the loops are up to 1.6 times as fast. *)
+  IF (start < 0) OR (start > LEN(src)) OR (count < 0) OR (count > LEN(src) - start) THEN status := E.InvalidRange
+  ELSIF count > LEN(dst) DIV 2 THEN status := E.NoSpace   (* LIMITS.md#fixed-by-the-standard *)
+  ELSE
+    (* From the end, so that src may be dst. *)
+    i := start + count; j := 2 * count;
+    WHILE i > start DO
+      DEC(i); DEC(j, 2); b := src[i];
+      dst[j] := digit[b DIV 16]; dst[j+1] := digit[b MOD 16]
+    END;
+    written := 2 * count; status := E.Ok
+  END
+RETURN status
+END Encode;
+
+(** Read the bytes of `src` inside `part` as text, and write the bytes that they stand for to the start of `dst`. `written` is their
+    number. `src` and `dst` may be the same array, but must not overlap otherwise. `written` and `errorAt` must be two variables.
+
+    Statuses: InvalidRange, NoSpace, InvalidDigit, and Incomplete for an odd number of digits. A wrong text is reported before a lack
+    of room. If the status is not Ok, `dst` and `written` are unchanged, and `errorAt` is the index in `src` of the first thing that is
+    wrong, or -1 for InvalidRange and NoSpace. *)
+PROCEDURE Decode*(src: ARRAY OF BYTE; part: Bytes.Range; VAR dst: ARRAY OF BYTE; VAR written, errorAt: INTEGER): INTEGER;
+VAR start, count, i, j, stop, status: INTEGER;
+BEGIN
+  errorAt := -1; start := part.start; count := part.count;
+  (* Bytes.ValidRange written out: so the compiler sees that no index leaves src, and the loops are up to 1.6 times as fast. *)
+  IF (start < 0) OR (start > LEN(src)) OR (count < 0) OR (count > LEN(src) - start) THEN status := E.InvalidRange
+  ELSE
+    i := start; stop := i + count;
+    WHILE (i < stop) & (value[src[i]] >= 0) DO INC(i) END;
+    IF i < stop THEN status := E.InvalidDigit; errorAt := i
+    ELSIF ODD(count) THEN status := E.Incomplete; errorAt := stop
+    ELSIF count DIV 2 > LEN(dst) THEN status := E.NoSpace
+    ELSE
+      i := start; j := 0;
+      WHILE i < stop DO
+        dst[j] := value[src[i]]*16 + value[src[i+1]]; INC(i, 2); INC(j)
+      END;
+      written := j; status := E.Ok
+    END
+  END
+RETURN status
+END Decode;
+
+PROCEDURE Fill;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(digit) - 1 DO digit[i] := Digit(i) END;
+  FOR i := 0 TO LEN(value) - 1 DO value[i] := Value(i) END
+END Fill;
+
+BEGIN Fill
+END Encoding.Hex.

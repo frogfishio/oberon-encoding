@@ -1,0 +1,140 @@
+(*! Is the text for an address, a file name or a token such as a JWT? Then you need Encoding.Base64Url. Does it have line breaks, as in
+    e-mail? Then take @oberon/mime. *)
+(** Base64 with the digits + and /, always with its "=" at the end, as in RFC 4648. It is not encryption: everybody can read it.
+
+    Only the exact form is read: no blanks, no line breaks, and no missing "=". For arrays of bytes, and without a heap. For BYTES and
+    STRING there is Encoding.Strings. The statuses are in Encoding. *)
+MODULE Encoding.Base64;
+IMPORT Bytes, E := Encoding;
+CONST Pad = 61;
+
+(* Digit and Value of everything, filled once, before main. LIMITS.md#fixed-by-the-standard *)
+VAR digit: ARRAY 64 OF BYTE; value: ARRAY 256 OF INTEGER;
+
+PROCEDURE Digit(n: INTEGER): INTEGER;
+VAR c: INTEGER;
+BEGIN
+  IF n < 26 THEN c := 65 + n
+  ELSIF n < 52 THEN c := 71 + n
+  ELSIF n < 62 THEN c := n - 4
+  ELSIF n = 62 THEN c := 43
+  ELSE c := 47 END
+RETURN c
+END Digit;
+
+PROCEDURE Value(c: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF (c >= 65) & (c <= 90) THEN n := c - 65
+  ELSIF (c >= 97) & (c <= 122) THEN n := c - 71
+  ELSIF (c >= 48) & (c <= 57) THEN n := c + 4
+  ELSIF c = 43 THEN n := 62
+  ELSIF c = 47 THEN n := 63
+  ELSE n := -1 END
+RETURN n
+END Value;
+
+(** Write the bytes of `src` inside `part` as text to the start of `dst`. `written` is the length of the text,
+    `(part.count + 2) DIV 3 * 4`. There is no zero at the end. `src` and `dst` may be the same array if the part starts at 0, but must
+    not overlap otherwise.
+
+    Statuses: InvalidRange if the part is not inside `src`, and NoSpace. If the status is not Ok, `dst` and `written` are unchanged. *)
+PROCEDURE Encode*(src: ARRAY OF BYTE; part: Bytes.Range; VAR dst: ARRAY OF BYTE; VAR written: INTEGER): INTEGER;
+VAR start, count, groups, remainder, i, j, a, b, n, status: INTEGER;
+BEGIN
+  start := part.start; count := part.count;
+  (* Bytes.ValidRange written out: so the compiler sees that no index leaves src, and the loops are up to 1.6 times as fast. *)
+  IF (start < 0) OR (start > LEN(src)) OR (count < 0) OR (count > LEN(src) - start) THEN status := E.InvalidRange
+  ELSE
+    groups := count DIV 3; remainder := count MOD 3;
+    IF groups + ORD(remainder > 0) > LEN(dst) DIV 4 THEN status := E.NoSpace   (* LIMITS.md#fixed-by-the-standard *)
+    ELSE
+      written := (groups + ORD(remainder > 0)) * 4;
+      (* From the end, and each group loaded before it is written, so that src may be dst. *)
+      i := start + groups * 3; j := groups * 4;
+      IF remainder > 0 THEN
+        a := src[i]; b := 0;
+        IF remainder = 2 THEN b := src[i+1] END;
+        dst[j] := digit[a DIV 4];
+        dst[j+1] := digit[(a MOD 4)*16 + b DIV 16];
+        dst[j+2] := Pad; dst[j+3] := Pad;
+        IF remainder = 2 THEN dst[j+2] := digit[(b MOD 16)*4] END
+      END;
+      WHILE i > start DO
+        DEC(i, 3); DEC(j, 4);
+        n := src[i] * 10000H + src[i+1] * 100H + src[i+2];
+        dst[j] := digit[n DIV 40000H]; dst[j+1] := digit[n DIV 1000H MOD 64];
+        dst[j+2] := digit[n DIV 64 MOD 64]; dst[j+3] := digit[n MOD 64]
+      END;
+      status := E.Ok
+    END
+  END
+RETURN status
+END Encode;
+
+(* Check the whole text, in the order in which it is read, before any byte is written. `n` is the number of bytes that it stands for. *)
+PROCEDURE Inspect(src: ARRAY OF BYTE; part: Bytes.Range; VAR n, errorAt: INTEGER): INTEGER;
+VAR i, stop, place, pads, modulus, status: INTEGER;
+BEGIN
+  i := part.start; stop := i + part.count; pads := 0; status := E.Ok;
+  WHILE (i < stop) & (value[src[i]] >= 0) DO INC(i) END;
+  place := (i - part.start) MOD 4;
+  IF i = stop THEN
+    IF place # 0 THEN status := E.Incomplete; errorAt := stop END
+  ELSIF src[i] # Pad THEN status := E.InvalidDigit; errorAt := i
+  ELSIF place < 2 THEN status := E.InvalidPadding; errorAt := i   (* LIMITS.md#fixed-by-the-standard *)
+  ELSE
+    IF place = 2 THEN pads := 2; modulus := 16   (* LIMITS.md#fixed-by-the-standard *)
+    ELSE pads := 1; modulus := 4 END;
+    IF value[src[i-1]] MOD modulus # 0 THEN status := E.NonCanonical; errorAt := i-1
+    ELSIF stop - i < pads THEN status := E.Incomplete; errorAt := stop
+    ELSIF (pads = 2) & (src[i+1] # Pad) THEN status := E.InvalidPadding; errorAt := i+1
+    ELSIF stop - i > pads THEN status := E.InvalidPadding; errorAt := i + pads
+    END
+  END;
+  IF status = E.Ok THEN n := (part.count DIV 4)*3 - pads END
+RETURN status
+END Inspect;
+
+(** Read the bytes of `src` inside `part` as text, and write the bytes that they stand for to the start of `dst`. `written` is their
+    number. `src` and `dst` may be the same array, but must not overlap otherwise. `written` and `errorAt` must be two variables.
+
+    Statuses: InvalidRange, NoSpace, InvalidDigit, Incomplete, InvalidPadding, NonCanonical. A wrong text is reported before a lack of
+    room. If the status is not Ok, `dst` and `written` are unchanged, and `errorAt` is the index in `src` of the first thing that is
+    wrong, or -1 for InvalidRange and NoSpace. *)
+PROCEDURE Decode*(src: ARRAY OF BYTE; part: Bytes.Range; VAR dst: ARRAY OF BYTE; VAR written, errorAt: INTEGER): INTEGER;
+VAR start, count, i, j, stop, n, a, b, c, d, status: INTEGER;
+BEGIN
+  errorAt := -1; start := part.start; count := part.count;
+  (* Bytes.ValidRange written out: so the compiler sees that no index leaves src, and the loops are up to 1.6 times as fast. *)
+  IF (start < 0) OR (start > LEN(src)) OR (count < 0) OR (count > LEN(src) - start) THEN status := E.InvalidRange
+  ELSE
+    status := Inspect(src, part, n, errorAt);
+    IF status = E.Ok THEN
+      IF n > LEN(dst) THEN status := E.NoSpace
+      ELSE
+        i := start; stop := i + count; j := 0;
+        WHILE i < stop DO
+          a := value[src[i]]; b := value[src[i+1]];
+          c := value[src[i+2]]; d := value[src[i+3]];
+          dst[j] := a*4 + b DIV 16;
+          IF c >= 0 THEN dst[j+1] := (b MOD 16)*16 + c DIV 4 END;
+          IF d >= 0 THEN dst[j+2] := (c MOD 4)*64 + d END;
+          INC(i, 4); INC(j, 3)
+        END;
+        written := n
+      END
+    END
+  END
+RETURN status
+END Decode;
+
+PROCEDURE Fill;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(digit) - 1 DO digit[i] := Digit(i) END;
+  FOR i := 0 TO LEN(value) - 1 DO value[i] := Value(i) END
+END Fill;
+
+BEGIN Fill
+END Encoding.Base64.

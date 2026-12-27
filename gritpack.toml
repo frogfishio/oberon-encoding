@@ -1,0 +1,14 @@
+[package]
+name = "@oberon/encoding"
+version = "1.0.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Bytes as text and back: hexadecimal, Base64 and Base64Url, strict, for whole values and for your own arrays."
+keywords = ["oberon", "oberon-07z", "base64", "base64url", "hex", "hexadecimal", "encoding", "rfc-4648"]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+files = ["src/**", "README.md", "LIMITS.md", "CHANGELOG.md", "LICENSE"]
+
+[dependencies]
+"@oberon/stdlib" = "=1.0.0"

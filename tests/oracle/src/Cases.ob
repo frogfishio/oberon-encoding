@@ -1,0 +1,23 @@
+MODULE Cases;
+(* Published answers, from section 10 of RFC 4648. It writes hexadecimal digits in capitals; the library reads both and
+   writes small ones. The last case is the bytes 255, 254 and so on down to 156, with the answer of `openssl base64 -A`
+   from LibreSSL 3.3.6 and of `od -tx1`. Base64Url is the same text with "-" and "_" for "+" and "/" and no "=". *)
+TYPE Check* = PROCEDURE (data: BYTES; hex, base64, base64url: STRING);
+
+PROCEDURE All*(check: Check);
+VAR down: ARRAY 100 OF BYTE; i: INTEGER;
+BEGIN
+  check(BYTES(""::bytes), "", "", "");
+  check(BYTES("f"::bytes), "66", "Zg==", "Zg");
+  check(BYTES("fo"::bytes), "666F", "Zm8=", "Zm8");
+  check(BYTES("foo"::bytes), "666F6F", "Zm9v", "Zm9v");
+  check(BYTES("foob"::bytes), "666F6F62", "Zm9vYg==", "Zm9vYg");
+  check(BYTES("fooba"::bytes), "666F6F6261", "Zm9vYmE=", "Zm9vYmE");
+  check(BYTES("foobar"::bytes), "666F6F626172", "Zm9vYmFy", "Zm9vYmFy");
+  FOR i := 0 TO LEN(down) - 1 DO down[i] := 255 - i END;
+  check(BYTES(down),
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0dfdedddcdbdad9d8d7d6d5d4d3d2d1d0cfcecdcccbcac9c8c7c6c5c4c3c2c1c0bfbebdbcbbbab9b8b7b6b5b4b3b2b1b0afaeadacabaaa9a8a7a6a5a4a3a2a1a09f9e9d9c",
+    "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eDf3t3c29rZ2NfW1dTT0tHQz87NzMvKycjHxsXEw8LBwL++vby7urm4t7a1tLOysbCvrq2sq6qpqKempaSjoqGgn56dnA==",
+    "__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eDf3t3c29rZ2NfW1dTT0tHQz87NzMvKycjHxsXEw8LBwL--vby7urm4t7a1tLOysbCvrq2sq6qpqKempaSjoqGgn56dnA")
+END All;
+END Cases.
