@@ -51,8 +51,8 @@ export PATH="$HOME/.frogfish/gritpack/bin:$PATH"
 gritpack install oberon
 oberon new letters
 cd letters
-gritpack add @oberon/encoding '=1.0.0'
-gritpack add @oberon/stdlib '=1.0.0'
+gritpack add @oberon/encoding 1.0.1
+gritpack add @oberon/stdlib 1.0.0
 ```
 
 Then put the program above in `src/main.ob` and run it with `oberon run`. The library itself needs the standard library, and nothing else.
