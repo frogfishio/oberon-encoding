@@ -1,3 +1,5 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
 MODULE Encoding;
 CONST
   Ok* = 0;
@@ -7,4 +9,5 @@ CONST
   Incomplete* = 4;
   InvalidPadding* = 5;
   NonCanonical* = 6;
+  InvalidLength* = 7;
 END Encoding.

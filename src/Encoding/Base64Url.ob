@@ -1,3 +1,5 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
 MODULE Encoding.Base64Url;
 IMPORT E := Encoding;
 
@@ -24,6 +26,7 @@ BEGIN
 RETURN n
 END Value;
 
+(** Encode a live byte prefix; failure preserves destination and written. LIMITS.md#base64-groups *)
 PROCEDURE Encode*(src: ARRAY OF BYTE; used: INTEGER;
                   VAR dst: ARRAY OF BYTE; VAR written: INTEGER): INTEGER;
 VAR groups, remainder, extra, i, j, a, b, c, status: INTEGER;
@@ -59,6 +62,7 @@ RETURN status
 END Encode;
 
 (* Validate every byte before testing capacity or modifying the destination. *)
+(* LIMITS.md#base64-groups *)
 PROCEDURE Inspect(src: ARRAY OF BYTE; used: INTEGER; VAR n, errorAt: INTEGER): INTEGER;
 VAR i, remainder, status: INTEGER;
 BEGIN
@@ -84,6 +88,7 @@ BEGIN
 RETURN status
 END Inspect;
 
+(** Decode a live byte prefix; failure preserves destination and written. LIMITS.md#base64-groups *)
 PROCEDURE Decode*(src: ARRAY OF BYTE; used: INTEGER;
                   VAR dst: ARRAY OF BYTE; VAR written, errorAt: INTEGER): INTEGER;
 VAR i, j, n, a, b, c, d, status: INTEGER;

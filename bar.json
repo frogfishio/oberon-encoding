@@ -1,29 +1,387 @@
 {
   "format": "oberon.bar/1",
   "promises": [
-    { "id": "CODEC", "statement": "Hex, Base64 and Base64Url encode and decode exactly, in place or into another array.",
-      "clients": ["self"], "faults": ["hex-order", "url-digit"] },
-    { "id": "REFUSE", "statement": "Refuses malformed text at the exact position and changes nothing the caller holds.",
-      "clients": ["self"], "faults": ["bits", "padding", "hex-odd"] },
-    { "id": "FIT", "statement": "Writes a whole result or nothing, so a short array can be replaced and the call repeated.",
-      "clients": ["self"], "faults": ["short"] }
+    {
+      "id": "CODEC",
+      "statement": "Hex, Base64 and Base64Url encode and decode exactly, in place or into another array.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "hex-order",
+        "url-digit",
+        "hex-in-place"
+      ]
+    },
+    {
+      "id": "REFUSE",
+      "statement": "Refuses malformed text and a length the input does not have, preserves the destination and written count, and sets errorAt to the first error position or boundary, or -1 for such a length.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "bits",
+        "padding",
+        "hex-odd",
+        "range-negative",
+        "range-oversized"
+      ]
+    },
+    {
+      "id": "FIT",
+      "statement": "Writes a whole result or nothing, so a short array can be replaced and the call repeated.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "short",
+        "exact-room"
+      ]
+    },
+    {
+      "id": "WEBSOCKET",
+      "statement": "Standard Base64 encodes and decodes the canonical WebSocket key and 20-byte accept value; malformed forms are refused without changing the buffer.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "standard-plus",
+        "padding",
+        "bits"
+      ]
+    },
+    {
+      "id": "IDENTITY",
+      "statement": "Crockford writes any 128-bit value as its 26 canonical characters and reads those characters back as the same 16 bytes.",
+      "clients": [
+        "self",
+        "example"
+      ],
+      "faults": [
+        "crockford-alphabet",
+        "crockford-value"
+      ]
+    },
+    {
+      "id": "IDENTITY-REFUSE",
+      "statement": "Crockford refuses every other text: a wrong character, a wrong length, or a first character above 7, which would need more than 128 bits. It says at which byte the first defect is and leaves the destination and the count as they were.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "crockford-spare",
+        "crockford-at",
+        "crockford-long",
+        "crockford-partial",
+        "crockford-short"
+      ]
+    },
+    {
+      "id": "IDENTITY-SPELLING",
+      "statement": "Decode takes only the canonical spelling. Lower case and O, I and L are taken by DecodePermissive alone, and no decoder skips a hyphen.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "crockford-lenient",
+        "crockford-aliases"
+      ]
+    },
+    {
+      "id": "IDENTITY-OVERLAP",
+      "statement": "The two arrays of a Crockford call may overlap in any way.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "crockford-overlap"
+      ]
+    }
   ],
   "clients": [
-    { "id": "self", "package": "tests", "profiles": ["debug", "optimized", "heap-free", "debug-heap-free"] }
+    {
+      "id": "self",
+      "package": "tests",
+      "profiles": [
+        "debug",
+        "optimized",
+        "heap-free",
+        "debug-heap-free",
+        "native-heap"
+      ]
+    },
+    {
+      "id": "example",
+      "package": "examples",
+      "profiles": [
+        "debug",
+        "optimized",
+        "native-heap"
+      ],
+      "output": "text  01FWHE4YDGFK1SHH6W1G60EECF\nvalue 017f22e279b07cc398c4dc0c0c07398f\nrefused at byte 7\n"
+    }
   ],
   "faults": [
-    { "id": "hex-order", "file": "src/Encoding/Hex.ob", "client": "self",
-      "old": "Digit(b DIV 16); dst[2*i+1] := Digit(b MOD 16)", "new": "Digit(b MOD 16); dst[2*i+1] := Digit(b DIV 16)", "caught": {"at": "ASSERT((exact[0] = 48) & (exact[1] = 97) & (exact[2] = 102) & (exact[3] = 102))"} },
-    { "id": "url-digit", "file": "src/Encoding/Base64Url.ob", "client": "self",
-      "old": "ELSIF n = 62 THEN c := 45", "new": "ELSIF n = 62 THEN c := 43", "caught": {"at": "ASSERT(U.Decode(data, n, data, n, at) = E.Ok)"} },
-    { "id": "bits", "file": "src/Encoding/Base64Url.ob", "client": "self",
-      "old": "MOD 16 # 0", "new": "MOD 1 # 0", "caught": {"exit": 41} },
-    { "id": "padding", "file": "src/Encoding/Base64.ob", "client": "self",
-      "old": "ELSIF i MOD 4 < 2 THEN", "new": "ELSIF i MOD 4 < 1 THEN", "caught": {"at": "ASSERT((at = pos) & (n = 77));"} },
-    { "id": "hex-odd", "file": "src/Encoding/Hex.ob", "client": "self",
-      "old": "ELSIF ODD(used) THEN", "new": "ELSIF FALSE THEN", "caught": {"at": "ASSERT(H.Decode(raw, 5, short, n, at) = E.Incomplete)"} },
-    { "id": "short", "file": "src/Encoding/Base64Url.ob", "client": "self",
-      "old": "IF (extra > LEN(dst)) OR (groups > (LEN(dst) - extra) DIV 4) THEN status := E.NoSpace", "new": "IF (extra > LEN(dst)) OR (groups > (LEN(dst) - extra) DIV 4) THEN written := 0; status := E.NoSpace", "caught": {"exit": 42} }
+    {
+      "id": "hex-order",
+      "file": "src/Encoding/Hex.ob",
+      "client": "self",
+      "old": "Digit(b DIV 16); dst[2*i+1] := Digit(b MOD 16)",
+      "new": "Digit(b MOD 16); dst[2*i+1] := Digit(b DIV 16)",
+      "caught": {
+        "at": "ASSERT((exact[0] = 48) & (exact[1] = 97) & (exact[2] = 102) & (exact[3] = 102))"
+      }
+    },
+    {
+      "id": "url-digit",
+      "file": "src/Encoding/Base64Url.ob",
+      "client": "self",
+      "old": "ELSIF n = 62 THEN c := 45",
+      "new": "ELSIF n = 62 THEN c := 43",
+      "caught": {
+        "at": "ASSERT(U.Decode(data, n, data, n, at) = E.Ok)"
+      }
+    },
+    {
+      "id": "bits",
+      "file": "src/Encoding/Base64Url.ob",
+      "client": "self",
+      "old": "MOD 16 # 0",
+      "new": "MOD 1 # 0",
+      "caught": {
+        "exit": 41
+      }
+    },
+    {
+      "id": "padding",
+      "file": "src/Encoding/Base64.ob",
+      "client": "self",
+      "old": "ELSIF i MOD 4 < 2 THEN",
+      "new": "ELSIF i MOD 4 < 1 THEN",
+      "caught": {
+        "at": "ASSERT((at = pos) & (n = 77));"
+      }
+    },
+    {
+      "id": "hex-odd",
+      "file": "src/Encoding/Hex.ob",
+      "client": "self",
+      "old": "ELSIF ODD(used) THEN",
+      "new": "ELSIF FALSE THEN",
+      "caught": {
+        "at": "ASSERT(H.Decode(raw, 5, short, n, at) = E.Incomplete)"
+      }
+    },
+    {
+      "id": "short",
+      "file": "src/Encoding/Base64Url.ob",
+      "client": "self",
+      "old": "IF (extra > LEN(dst)) OR (groups > (LEN(dst) - extra) DIV 4) THEN status := E.NoSpace",
+      "new": "IF (extra > LEN(dst)) OR (groups > (LEN(dst) - extra) DIV 4) THEN written := 0; status := E.NoSpace",
+      "caught": {
+        "exit": 42
+      }
+    },
+    {
+      "id": "standard-plus",
+      "file": "src/Encoding/Base64.ob",
+      "client": "self",
+      "old": "ELSIF n = 62 THEN c := 43",
+      "new": "ELSIF n = 62 THEN c := 45",
+      "caught": {
+        "at": "ASSERT(data[i] = ORD(expected[i]))"
+      }
+    },
+    {
+      "id": "crockford-alphabet",
+      "file": "src/Encoding/Crockford.ob",
+      "client": "self",
+      "old": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+      "new": "0123456789ABCDEFGHIJKLMNOPQRSTUV",
+      "caught": {
+        "at": "ASSERT(Same(out, text))"
+      }
+    },
+    {
+      "id": "crockford-value",
+      "file": "src/Encoding/Crockford.ob",
+      "client": "self",
+      "old": "ELSIF (c >= 86) & (c <= 90) THEN n := c - 59",
+      "new": "ELSIF (c >= 86) & (c <= 90) THEN n := c - 60",
+      "caught": {
+        "at": "ASSERT(Same(back, value));"
+      }
+    },
+    {
+      "id": "crockford-spare",
+      "file": "src/Encoding/Crockford.ob",
+      "client": "self",
+      "old": "THEN status := E.NonCanonical",
+      "new": "THEN rest := digit MOD 8; INC(bits, 5); INC(i)",
+      "caught": {
+        "at": "ASSERT((status = E.NonCanonical) & (at = 0))"
+      }
+    },
+    {
+      "id": "crockford-at",
+      "file": "src/Encoding/Crockford.ob",
+      "client": "self",
+      "old": "THEN errorAt := i",
+      "new": "THEN errorAt := i + 1",
+      "caught": {
+        "at": "ASSERT((status = E.InvalidDigit) & (at = p))"
+      }
+    },
+    {
+      "id": "crockford-long",
+      "file": "src/Encoding/Crockford.ob",
+      "client": "self",
+      "old": "(LEN(src) # TextSize)",
+      "new": "(LEN(src) < TextSize)",
+      "caught": {
+        "at": "(C.Decode(WINDOW(long, 0, size), room, n, at) = E.InvalidLength) & (at = first)"
+      }
+    },
+    {
+      "id": "crockford-partial",
+      "file": "src/Encoding/Crockford.ob",
+      "client": "self",
+      "old": "IF digit < 0 THEN status := E.InvalidDigit",
+      "new": "IF digit < 0 THEN dst[0] := 0; status := E.InvalidDigit",
+      "caught": {
+        "at": "ASSERT((status = E.InvalidDigit) & (at = p))"
+      }
+    },
+    {
+      "id": "crockford-short",
+      "file": "src/Encoding/Crockford.ob",
+      "client": "self",
+      "old": "ELSIF LEN(dst) < ValueSize THEN status := E.NoSpace",
+      "new": "ELSIF LEN(dst) < ValueSize THEN written := 0; status := E.NoSpace",
+      "caught": {
+        "at": "ASSERT((at = -1) & (n = 77) & All(room, 85))"
+      }
+    },
+    {
+      "id": "crockford-lenient",
+      "file": "src/Encoding/Crockford.ob",
+      "client": "self",
+      "old": "RETURN Read(src, FALSE, dst",
+      "new": "RETURN Read(src, TRUE, dst",
+      "caught": {
+        "at": "ASSERT((status = E.InvalidDigit) & (at = p))"
+      }
+    },
+    {
+      "id": "crockford-aliases",
+      "file": "src/Encoding/Crockford.ob",
+      "client": "self",
+      "old": "ELSIF (n = 73) OR (n = 76) THEN n := 49 END",
+      "new": "ELSIF (n = 73) OR (n = 85) THEN n := 49 END",
+      "caught": {
+        "at": "ASSERT((E.Ok = status) & (at = -1) & (n = 16))"
+      }
+    },
+    {
+      "id": "crockford-overlap",
+      "file": "src/Encoding/Crockford.ob",
+      "client": "self",
+      "old": "text[j] := Alphabet[ASR(rest, bits)]; INC(j)",
+      "new": "dst[j] := Alphabet[ASR(rest, bits)]; text[j] := dst[j]; INC(j)",
+      "caught": {
+        "at": "ASSERT(Same(WINDOW(both, to, 26), text))"
+      }
+    },
+    {
+      "id": "exact-room",
+      "file": "src/Encoding/Base64Url.ob",
+      "client": "self",
+      "old": "IF n > LEN(dst) THEN status := E.NoSpace",
+      "new": "IF n >= LEN(dst) THEN status := E.NoSpace",
+      "caught": {
+        "at": "ASSERT(DecodeWith(codec, WINDOW(whole, 0, full), WINDOW(back, 4, room), n, at) = E.Ok)"
+      }
+    },
+    {
+      "id": "range-negative",
+      "file": "src/Encoding/Hex.ob",
+      "client": "self",
+      "old": "IF (used < 0) OR (used > LEN(src)) THEN status := E.InvalidRange\n  ELSIF",
+      "new": "IF used > LEN(src) THEN status := E.InvalidRange\n  ELSIF",
+      "caught": {
+        "at": "ASSERT(EncodeUsed(codec, WINDOW(a, 4, 8), bad[k], WINDOW(room, 4, 0), n) = E.InvalidRange)"
+      }
+    },
+    {
+      "id": "range-oversized",
+      "file": "src/Encoding/Hex.ob",
+      "client": "self",
+      "old": "errorAt := -1;\n  IF (used < 0) OR (used > LEN(src)) THEN status := E.InvalidRange",
+      "new": "errorAt := -1;\n  IF used < 0 THEN status := E.InvalidRange\n  ELSIF used > LEN(src) THEN status := E.Incomplete; errorAt := LEN(src)",
+      "caught": {
+        "at": "ASSERT(DecodeUsed(codec, WINDOW(a, 4, 8), bad[k], WINDOW(room, 4, 0), n, at) = E.InvalidRange)"
+      }
+    },
+    {
+      "id": "hex-in-place",
+      "file": "src/Encoding/Hex.ob",
+      "client": "self",
+      "old": "i := used;\n    WHILE i > 0 DO\n      DEC(i); b := src[i];\n      dst[2*i] := Digit(b DIV 16); dst[2*i+1] := Digit(b MOD 16)\n    END;",
+      "new": "i := 0;\n    WHILE i < used DO\n      b := src[i];\n      dst[2*i] := Digit(b DIV 16); dst[2*i+1] := Digit(b MOD 16); INC(i)\n    END;",
+      "caught": {
+        "at": "FOR i := 0 TO size - 1 DO ASSERT(a[8 + i] = 3*i + 1) END"
+      }
+    }
   ],
-  "example": { "package": "examples", "main": "examples/Main.ob", "profile": "heap-free" }
+  "example": {
+    "package": "examples",
+    "main": "examples/src/Main.ob",
+    "profile": "optimized"
+  },
+  "borrowed": [],
+  "unnoticed": [],
+  "performance": [
+    {
+      "id": "base64",
+      "statement": "Provisional throughput of bounded 1024-byte standard Base64 encode/decode pairs; awaiting measurement.",
+      "package": "benchmarks",
+      "unit": "thousand 1024-byte round trips",
+      "small": 100,
+      "large": 400,
+      "at_least": 10,
+      "memory_kb": 4000
+    }
+  ],
+  "jobs": [
+    {
+      "id": "hex",
+      "ask": "Encode bytes 00 ff as lowercase hex and print them.",
+      "input": "00 ff",
+      "expect": "00ff"
+    },
+    {
+      "id": "base64",
+      "ask": "Encode the ASCII bytes of foo using standard Base64 and print the result.",
+      "input": "foo",
+      "expect": "Zm9v"
+    },
+    {
+      "id": "reject",
+      "ask": "Decode standard Base64 Zh== and print noncanonical if refused.",
+      "input": "Zh==",
+      "expect": "noncanonical"
+    },
+    {
+      "id": "identity",
+      "ask": "Write the 16 bytes given in hexadecimal as Crockford Base32 and print the 26 characters.",
+      "input": "00112233445566778899aabbccddeeff",
+      "expect": "0024H36H2NCSVRH6DAQF6DVVQZ"
+    },
+    {
+      "id": "identity-reject",
+      "ask": "Decode the text as canonical Crockford Base32. If it is refused, print the position of the first byte at fault.",
+      "input": "01ARZ3NDEKTSV4RRFFQ6IG5FAV",
+      "expect": "20"
+    }
+  ]
 }

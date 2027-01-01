@@ -1,0 +1,111 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+MODULE Encoding.Crockford;
+IMPORT E := Encoding;
+
+CONST
+  ValueSize* = 16;   (* bytes in a 128-bit value. LIMITS.md#crockford-128 *)
+  TextSize* = 26;    (* characters in its text. LIMITS.md#crockford-128 *)
+  Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"::bytes;
+
+(* The digit a canonical character stands for, or -1. I, L, O and U name none. *)
+PROCEDURE Value(c: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF (c >= 48) & (c <= 57) THEN n := c - 48
+  ELSIF (c >= 65) & (c <= 72) THEN n := c - 55
+  ELSIF (c = 74) OR (c = 75) THEN n := c - 56
+  ELSIF (c = 77) OR (c = 78) THEN n := c - 57
+  ELSIF (c >= 80) & (c <= 84) THEN n := c - 58
+  ELSIF (c >= 86) & (c <= 90) THEN n := c - 59
+  ELSE n := -1 END
+RETURN n
+END Value;
+
+(* The canonical character for another spelling of it: upper case, 0 for O and
+   1 for I and L. Every other byte stands for itself. *)
+PROCEDURE Plain(c: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := c;
+  IF (n >= 97) & (n <= 122) THEN n := n - 32 END;
+  IF n = 79 THEN n := 48
+  ELSIF (n = 73) OR (n = 76) THEN n := 49 END
+RETURN n
+END Plain;
+
+(** Write a 128-bit value, 16 bytes with the most significant first, as its 26
+    canonical characters. The arrays may overlap in any way. Failure preserves
+    destination and written. LIMITS.md#crockford-128 *)
+PROCEDURE Encode*(src: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE; VAR written: INTEGER): INTEGER;
+VAR text: ARRAY TextSize OF BYTE; i, j, rest, bits, status: INTEGER;
+BEGIN
+  IF LEN(src) # ValueSize THEN status := E.InvalidLength
+  ELSIF LEN(dst) < TextSize THEN status := E.NoSpace
+  ELSE
+    (* 26 digits hold 130 bits. The two spare ones come first and are zero. *)
+    rest := 0; bits := 2; j := 0;
+    FOR i := 0 TO ValueSize - 1 DO
+      rest := rest * 256 + src[i]; INC(bits, 8);
+      WHILE bits >= 5 DO
+        DEC(bits, 5);
+        text[j] := Alphabet[ASR(rest, bits)]; INC(j);
+        rest := rest MOD LSL(1, bits)
+      END
+    END;
+    FOR i := 0 TO TextSize - 1 DO dst[i] := text[i] END;
+    written := TextSize; status := E.Ok
+  END
+RETURN status
+END Encode;
+
+(* Read the text in order up to its first defect. Nothing is written before the
+   whole text and the room for its value have been checked.
+   LIMITS.md#crockford-128 *)
+PROCEDURE Read(src: ARRAY OF BYTE; aliases: BOOLEAN;
+               VAR dst: ARRAY OF BYTE; VAR written, errorAt: INTEGER): INTEGER;
+VAR value: ARRAY ValueSize OF BYTE; i, j, c, digit, rest, bits, status: INTEGER;
+BEGIN
+  errorAt := -1; status := E.Ok;
+  (* The first digit brings three bits of the value: its other two are spare. *)
+  i := 0; j := 0; rest := 0; bits := -2;
+  WHILE (status = E.Ok) & (i < TextSize) & (i < LEN(src)) DO
+    c := src[i];
+    IF aliases THEN c := Plain(c) END;
+    digit := Value(c);
+    IF digit < 0 THEN status := E.InvalidDigit
+    ELSIF (i = 0) & (digit > 7) THEN status := E.NonCanonical
+    ELSE
+      rest := rest * 32 + digit; INC(bits, 5); INC(i);
+      IF bits >= 8 THEN
+        DEC(bits, 8);
+        value[j] := ASR(rest, bits); INC(j);
+        rest := rest MOD LSL(1, bits)
+      END
+    END
+  END;
+  IF (status = E.Ok) & (LEN(src) # TextSize) THEN status := E.InvalidLength END;
+  IF status # E.Ok THEN errorAt := i
+  ELSIF LEN(dst) < ValueSize THEN status := E.NoSpace
+  ELSE
+    FOR i := 0 TO ValueSize - 1 DO dst[i] := value[i] END;
+    written := ValueSize
+  END
+RETURN status
+END Read;
+
+(** Read the 26 characters that Encode writes, and no other spelling of the
+    value, into its 16 bytes. The arrays may overlap in any way. Failure
+    preserves destination and written. LIMITS.md#crockford-128 *)
+PROCEDURE Decode*(src: ARRAY OF BYTE;
+                  VAR dst: ARRAY OF BYTE; VAR written, errorAt: INTEGER): INTEGER;
+RETURN Read(src, FALSE, dst, written, errorAt)
+END Decode;
+
+(** Read what a person may have typed: as Decode, but also accept lower case,
+    O for 0, and I and L for 1. LIMITS.md#crockford-128 *)
+PROCEDURE DecodePermissive*(src: ARRAY OF BYTE;
+                            VAR dst: ARRAY OF BYTE; VAR written, errorAt: INTEGER): INTEGER;
+RETURN Read(src, TRUE, dst, written, errorAt)
+END DecodePermissive;
+END Encoding.Crockford.

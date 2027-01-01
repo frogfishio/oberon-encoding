@@ -7,3 +7,4 @@ files = ["src/**"]
 
 [dependencies]
 "@oberon/encoding" = "=0.1.0"
+"@oberon/stdlib" = "=1.0.0"

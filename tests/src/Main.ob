@@ -1,7 +1,11 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
 MODULE Main;
-IMPORT E := Encoding, H := Encoding.Hex, B := Encoding.Base64, U := Encoding.Base64Url;
+IMPORT E := Encoding, H := Encoding.Hex, B := Encoding.Base64, U := Encoding.Base64Url,
+  C := Encoding.Crockford, V := CrockfordVectors, Std := Bytes;
 
 CONST Max = 9223372036854775807;
+      CrockfordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"::bytes;
 TYPE Bytes = ARRAY 512 OF BYTE;
      Text = ARRAY 513 OF CHAR;
 
@@ -59,7 +63,7 @@ BEGIN
 END Malformed;
 
 PROCEDURE Capacity;
-VAR raw: Bytes; short: ARRAY 3 OF BYTE; exact: ARRAY 4 OF BYTE;
+VAR raw: Bytes; hexSource: ARRAY 2 OF BYTE; short: ARRAY 3 OF BYTE; exact: ARRAY 4 OF BYTE;
     plain: ARRAY 2 OF BYTE; small: ARRAY 1 OF BYTE;
     n, at, i: INTEGER;
 BEGIN
@@ -70,9 +74,13 @@ BEGIN
   ASSERT(B.Encode(raw, 2, short, n) = E.NoSpace);
   ASSERT(n = 17);
   FOR i := 0 TO 2 DO ASSERT(short[i] = 88) END;
-  ASSERT(H.Encode(raw, 2, exact, n) = E.Ok); ASSERT(n = 4);
+  hexSource[0] := 10; hexSource[1] := 255;
+  ASSERT(H.Encode(hexSource, 2, exact, n) = E.Ok); ASSERT(n = 4);
   ASSERT((exact[0] = 48) & (exact[1] = 97) & (exact[2] = 102) & (exact[3] = 102));
-  exact[1] := 65; exact[2] := 70;
+  n := 17;
+  ASSERT(H.Encode(hexSource, 3, exact, n) = E.InvalidRange);
+  ASSERT((n = 17) & (exact[0] = 48) & (exact[1] = 97) & (exact[2] = 102) & (exact[3] = 102));
+  n := 4; exact[1] := 65; exact[2] := 70;
   ASSERT(H.Decode(exact, 4, small, n, at) = E.NoSpace);
   ASSERT((at = -1) & (n = 4) & (small[0] = 75));
   ASSERT(H.Decode(exact, 4, plain, n, at) = E.Ok);
@@ -191,12 +199,428 @@ BEGIN
   RETURN result
 END Preflight;
 
+(* RFC 6455 example values; only Base64 is exercised here. *)
+PROCEDURE WebSocket;
+VAR key, encoded, decoded: Bytes; t: Text; digest: ARRAY 20 OF BYTE; n, used, at, i: INTEGER;
+BEGIN
+  t := "the sample nonce"; used := Put(key, t);
+  ASSERT(B.Encode(key, used, encoded, n) = E.Ok);
+  t := "dGhlIHNhbXBsZSBub25jZQ=="; Compare(encoded, n, t);
+  ASSERT(B.Decode(encoded, n, decoded, n, at) = E.Ok);
+  ASSERT((n = 16) & (at = -1));
+  FOR i := 0 TO 15 DO ASSERT(decoded[i] = key[i]) END;
+  digest[0] := 179;
+  digest[1] := 122;
+  digest[2] := 79;
+  digest[3] := 44;
+  digest[4] := 192;
+  digest[5] := 98;
+  digest[6] := 79;
+  digest[7] := 22;
+  digest[8] := 144;
+  digest[9] := 246;
+  digest[10] := 70;
+  digest[11] := 6;
+  digest[12] := 207;
+  digest[13] := 56;
+  digest[14] := 89;
+  digest[15] := 69;
+  digest[16] := 178;
+  digest[17] := 190;
+  digest[18] := 196;
+  digest[19] := 234;
+  ASSERT(B.Encode(digest, 20, encoded, n) = E.Ok);
+  t := "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="; Compare(encoded, n, t);
+  ASSERT(B.Decode(encoded, n, decoded, n, at) = E.Ok);
+  ASSERT((n = 20) & (at = -1));
+  FOR i := 0 TO 19 DO ASSERT(decoded[i] = digest[i]) END;
+  t := "dGhlIHNhbXBsZSBub25jZR=="; Reject(t, E.NonCanonical, 21);
+  t := "dGhlIHNhbXBsZSBub25jZQ=A"; Reject(t, E.InvalidPadding, 23);
+  t := "s3pPLMBiTxaQ9kYGzzhZRbK-xOo="; Reject(t, E.InvalidDigit, 23)
+END WebSocket;
+
+(* --- Crockford --- *)
+
+PROCEDURE Nibble(c: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF c <= 57 THEN n := c - 48 ELSE n := c - 87 END
+RETURN n
+END Nibble;
+
+(* Line n of the generated table: a value and the text it must have. *)
+PROCEDURE Vector(n: INTEGER; VAR value, text: ARRAY OF BYTE);
+VAR i, at: INTEGER;
+BEGIN
+  at := n * V.Line;
+  FOR i := 0 TO C.ValueSize - 1 DO
+    value[i] := Nibble(V.Table[at + 2*i]) * 16 + Nibble(V.Table[at + 2*i + 1])
+  END;
+  FOR i := 0 TO C.TextSize - 1 DO text[i] := V.Table[at + 33 + i] END
+END Vector;
+
+PROCEDURE Same(a, b: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < LEN(a)) & (i < LEN(b)) & (a[i] = b[i]) DO INC(i) END
+RETURN (i = LEN(a)) & (i = LEN(b))
+END Same;
+
+PROCEDURE Fill(VAR a: ARRAY OF BYTE; value: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(a) - 1 DO a[i] := value END
+END Fill;
+
+PROCEDURE All(a: ARRAY OF BYTE; value: INTEGER): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < LEN(a)) & (a[i] = value) DO INC(i) END
+RETURN i = LEN(a)
+END All;
+
+(* One codec by number, so that all three meet the same checks. *)
+PROCEDURE EncodeUsed(codec: INTEGER; src: ARRAY OF BYTE; used: INTEGER;
+                     VAR dst: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF codec = 0 THEN status := H.Encode(src, used, dst, n)
+  ELSIF codec = 1 THEN status := B.Encode(src, used, dst, n)
+  ELSE status := U.Encode(src, used, dst, n) END
+RETURN status
+END EncodeUsed;
+
+PROCEDURE DecodeUsed(codec: INTEGER; src: ARRAY OF BYTE; used: INTEGER;
+                     VAR dst: ARRAY OF BYTE; VAR n, at: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF codec = 0 THEN status := H.Decode(src, used, dst, n, at)
+  ELSIF codec = 1 THEN status := B.Decode(src, used, dst, n, at)
+  ELSE status := U.Decode(src, used, dst, n, at) END
+RETURN status
+END DecodeUsed;
+
+PROCEDURE EncodeWith(codec: INTEGER; src: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
+RETURN EncodeUsed(codec, src, LEN(src), dst, n)
+END EncodeWith;
+
+PROCEDURE DecodeWith(codec: INTEGER; src: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE; VAR n, at: INTEGER): INTEGER;
+RETURN DecodeUsed(codec, src, LEN(src), dst, n, at)
+END DecodeWith;
+
+(* Expand and contract inside one interior window. Its neighbours are digits of
+   every alphabet, so a codec that took one would not refuse it. *)
+PROCEDURE InPlaceWindow;
+VAR a: ARRAY 40 OF BYTE; codec, size, n, at, i: INTEGER;
+BEGIN
+  FOR codec := 0 TO 2 DO
+    FOR size := 0 TO 12 DO
+      Fill(a, 65);
+      FOR i := 0 TO size - 1 DO a[8 + i] := 3*i + 1 END;
+      ASSERT(EncodeUsed(codec, WINDOW(a, 8, 24), size, WINDOW(a, 8, 24), n) = E.Ok);
+      ASSERT(DecodeUsed(codec, WINDOW(a, 8, 24), n, WINDOW(a, 8, 24), n, at) = E.Ok);
+      ASSERT((n = size) & (at = -1) & All(WINDOW(a, 0, 8), 65) & All(WINDOW(a, 32, 8), 65));
+      FOR i := 0 TO size - 1 DO ASSERT(a[8 + i] = 3*i + 1) END
+    END
+  END
+END InPlaceWindow;
+
+(* A length that src does not have: before anything else, also with no room,
+   and also where the array around the window does have those bytes. *)
+PROCEDURE RangeStatuses;
+VAR a, room: ARRAY 40 OF BYTE; bad: ARRAY 5 OF INTEGER; codec, k, n, at: INTEGER;
+BEGIN
+  bad[0] := -1; bad[1] := -Max - 1; bad[2] := 9; bad[3] := 40; bad[4] := Max;
+  Fill(a, 65); Fill(room, 99); n := 77;
+  FOR codec := 0 TO 2 DO
+    FOR k := 0 TO LEN(bad) - 1 DO
+      ASSERT(EncodeUsed(codec, WINDOW(a, 4, 8), bad[k], WINDOW(room, 4, 0), n) = E.InvalidRange);
+      ASSERT(EncodeUsed(codec, WINDOW(a, 4, 8), bad[k], room, n) = E.InvalidRange);
+      at := 88; ASSERT(DecodeUsed(codec, WINDOW(a, 4, 8), bad[k], WINDOW(room, 4, 0), n, at) = E.InvalidRange);
+      ASSERT(at = -1);
+      at := 88; ASSERT(DecodeUsed(codec, WINDOW(a, 4, 8), bad[k], room, n, at) = E.InvalidRange);
+      ASSERT((at = -1) & (n = 77) & All(room, 99) & All(a, 65))
+    END
+  END
+END RangeStatuses;
+
+(* Windows that stop exactly where the array does, the empty one included. *)
+PROCEDURE WindowEnds;
+VAR a, b: ARRAY 24 OF BYTE; codec, full, n, at: INTEGER;
+BEGIN
+  FOR codec := 0 TO 2 DO
+    Fill(a, 65); Fill(b, 99); a[22] := 1; a[23] := 2;
+    ASSERT(EncodeWith(codec, WINDOW(a, 22, 2), b, full) = E.Ok);
+    Fill(b, 99);
+    ASSERT(EncodeWith(codec, WINDOW(a, 22, 2), WINDOW(b, 24 - full, full), n) = E.Ok);
+    ASSERT((n = full) & All(WINDOW(b, 0, 24 - full), 99));
+    Fill(a, 65); at := 88;
+    ASSERT(DecodeWith(codec, WINDOW(b, 24 - full, full), WINDOW(a, 22, 2), n, at) = E.Ok);
+    ASSERT((n = 2) & (at = -1) & (a[22] = 1) & (a[23] = 2) & All(WINDOW(a, 0, 22), 65));
+    n := 77; Fill(b, 99);
+    ASSERT(EncodeWith(codec, WINDOW(a, LEN(a), 0), WINDOW(b, LEN(b), 0), n) = E.Ok); ASSERT(n = 0);
+    n := 77; at := 88;
+    ASSERT(DecodeWith(codec, WINDOW(a, LEN(a), 0), WINDOW(b, LEN(b), 0), n, at) = E.Ok);
+    ASSERT((n = 0) & (at = -1) & All(b, 99));
+    n := 77;
+    ASSERT(EncodeWith(codec, WINDOW(a, 22, 2), WINDOW(b, LEN(b), 0), n) = E.NoSpace);
+    ASSERT((n = 77) & All(b, 99))
+  END
+END WindowEnds;
+
+(* Whole windows as input, and every size of output up to the exact one. *)
+PROCEDURE ExactRoom;
+VAR data: ARRAY 12 OF BYTE; wire, whole, back: ARRAY 40 OF BYTE; codec, size, room, full, n, at, i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(data) - 1 DO data[i] := 250 - 7*i END;
+  FOR codec := 0 TO 2 DO
+    FOR size := 0 TO LEN(data) DO
+      ASSERT(EncodeWith(codec, WINDOW(data, 0, size), whole, full) = E.Ok);
+      FOR room := 0 TO full DO
+        Fill(wire, 99); n := 77;
+        IF room < full THEN
+          ASSERT(EncodeWith(codec, WINDOW(data, 0, size), WINDOW(wire, 4, room), n) = E.NoSpace);
+          ASSERT((n = 77) & All(wire, 99))
+        ELSE
+          ASSERT(EncodeWith(codec, WINDOW(data, 0, size), WINDOW(wire, 4, room), n) = E.Ok);
+          ASSERT((n = full) & Same(WINDOW(wire, 4, full), WINDOW(whole, 0, full)));
+          ASSERT(All(WINDOW(wire, 0, 4), 99) & All(WINDOW(wire, 4 + full, LEN(wire) - 4 - full), 99))
+        END
+      END;
+      FOR room := 0 TO size DO
+        Fill(back, 99); n := 77; at := 88;
+        IF room < size THEN
+          ASSERT(DecodeWith(codec, WINDOW(whole, 0, full), WINDOW(back, 4, room), n, at) = E.NoSpace);
+          ASSERT((n = 77) & (at = -1) & All(back, 99))
+        ELSE
+          ASSERT(DecodeWith(codec, WINDOW(whole, 0, full), WINDOW(back, 4, room), n, at) = E.Ok);
+          ASSERT((n = size) & (at = -1) & Same(WINDOW(back, 4, size), WINDOW(data, 0, size)));
+          ASSERT(All(WINDOW(back, 0, 4), 99) & All(WINDOW(back, 4 + size, LEN(back) - 4 - size), 99))
+        END
+      END
+    END
+  END
+END ExactRoom;
+
+(* The digit a character stands for: its place in the alphabet, or -1. *)
+PROCEDURE DigitOf(c: INTEGER): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < LEN(CrockfordAlphabet)) & (CrockfordAlphabet[i] # c) DO INC(i) END;
+  IF i = LEN(CrockfordAlphabet) THEN i := -1 END
+RETURN i
+END DigitOf;
+
+(* The same as people may type it, written out from the published table. *)
+PROCEDURE LooseDigitOf(c: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := DigitOf(c);
+  IF n < 0 THEN
+    CASE c OF
+      79, 111: n := 0
+    | 73, 105, 76, 108: n := 1
+    | 97..104, 106, 107, 109, 110, 112..116, 118..122: n := DigitOf(c - 32)
+    ELSE END
+  END
+RETURN n
+END LooseDigitOf;
+
+PROCEDURE CrockfordTable;
+VAR value, back: ARRAY C.ValueSize OF BYTE; text, out: ARRAY C.TextSize OF BYTE;
+    wide: ARRAY 40 OF BYTE; k, n, at: INTEGER;
+BEGIN
+  ASSERT((C.ValueSize = 16) & (C.TextSize = 26));
+  FOR k := 0 TO V.Count - 1 DO
+    Vector(k, value, text);
+    n := 77; Fill(out, 0);
+    ASSERT(C.Encode(value, out, n) = E.Ok); ASSERT(n = 26);
+    ASSERT(Same(out, text));
+    n := 77; at := 88; Fill(back, 85);
+    ASSERT(C.Decode(text, back, n, at) = E.Ok); ASSERT((n = 16) & (at = -1));
+    ASSERT(Same(back, value));
+    n := 77; at := 88; Fill(back, 85);
+    ASSERT(C.DecodePermissive(text, back, n, at) = E.Ok); ASSERT((n = 16) & (at = -1));
+    ASSERT(Same(back, value))
+  END;
+  (* More room than needed: what lies beyond the result stays. *)
+  Fill(wide, 99);
+  ASSERT(C.Encode(value, wide, n) = E.Ok);
+  ASSERT((n = 26) & Same(WINDOW(wide, 0, 26), text) & All(WINDOW(wide, 26, 14), 99));
+  Fill(wide, 99);
+  ASSERT(C.Decode(text, wide, n, at) = E.Ok);
+  ASSERT((n = 16) & Same(WINDOW(wide, 0, 16), value) & All(WINDOW(wide, 16, 24), 99))
+END CrockfordTable;
+
+(* Every byte in every position, for both decoders. *)
+PROCEDURE CrockfordCharacters;
+VAR value, out: ARRAY C.ValueSize OF BYTE; text, canon, again: ARRAY C.TextSize OF BYTE;
+    p, c, digit, loose, n, at, status: INTEGER;
+BEGIN
+  Vector(2, value, canon);
+  FOR p := 0 TO C.TextSize - 1 DO
+    FOR c := 0 TO 255 DO
+      text := canon; text[p] := c; digit := DigitOf(c); loose := LooseDigitOf(c);
+      n := 77; at := 88; Fill(out, 85);
+      status := C.Decode(text, out, n, at);
+      IF digit < 0 THEN
+        ASSERT((status = E.InvalidDigit) & (at = p)); ASSERT((n = 77) & All(out, 85))
+      ELSIF (p = 0) & (digit > 7) THEN
+        ASSERT((status = E.NonCanonical) & (at = 0)); ASSERT((n = 77) & All(out, 85))
+      ELSE
+        ASSERT((status = E.Ok) & (at = -1) & (n = 16));
+        ASSERT(C.Encode(out, again, n) = E.Ok); ASSERT(Same(again, text))
+      END;
+      n := 77; at := 88; Fill(out, 85);
+      status := C.DecodePermissive(text, out, n, at);
+      IF loose < 0 THEN
+        ASSERT((status = E.InvalidDigit) & (p = at)); ASSERT((n = 77) & All(out, 85))
+      ELSIF (p = 0) & (loose > 7) THEN
+        ASSERT((status = E.NonCanonical) & (0 = at)); ASSERT((n = 77) & All(out, 85))
+      ELSE
+        ASSERT((E.Ok = status) & (at = -1) & (n = 16));
+        text[p] := CrockfordAlphabet[loose];
+        ASSERT(C.Encode(out, again, n) = E.Ok); ASSERT(Same(text, again))
+      END
+    END
+  END
+END CrockfordCharacters;
+
+(* Wrong lengths, short output, the order of the checks and hyphens. *)
+PROCEDURE CrockfordRefusals;
+VAR value: ARRAY C.ValueSize OF BYTE; canon: ARRAY C.TextSize OF BYTE; long, room: ARRAY 64 OF BYTE;
+    size, first, n, at: INTEGER;
+BEGIN
+  Vector(2, value, canon);
+  Fill(long, 48); Fill(room, 85); n := 77;
+  FOR first := 0 TO C.TextSize - 1 DO long[first] := canon[first] END;
+  FOR size := 0 TO LEN(long) DO
+    IF size # C.ValueSize THEN
+      ASSERT(C.Encode(WINDOW(long, 0, size), room, n) = E.InvalidLength);
+      ASSERT(C.Encode(WINDOW(long, 0, size), WINDOW(room, 0, 0), n) = E.InvalidLength)
+    END;
+    IF size # C.TextSize THEN
+      first := size; IF first > C.TextSize THEN first := C.TextSize END;
+      at := 88; ASSERT((C.Decode(WINDOW(long, 0, size), room, n, at) = E.InvalidLength) & (at = first));
+      at := 88; ASSERT((C.DecodePermissive(WINDOW(long, 0, size), room, n, at) = E.InvalidLength) & (at = first))
+    END;
+    ASSERT((n = 77) & All(room, 85))
+  END;
+  FOR size := 0 TO C.TextSize - 1 DO
+    ASSERT(C.Encode(value, WINDOW(room, 8, size), n) = E.NoSpace); ASSERT((n = 77) & All(room, 85))
+  END;
+  FOR size := 0 TO C.ValueSize - 1 DO
+    at := 88; ASSERT(C.Decode(canon, WINDOW(room, 8, size), n, at) = E.NoSpace);
+    ASSERT((at = -1) & (n = 77) & All(room, 85));
+    at := 88; ASSERT(C.DecodePermissive(canon, WINDOW(room, 8, size), n, at) = E.NoSpace);
+    ASSERT((n = 77) & (at = -1) & All(room, 85))
+  END;
+  (* The first defect in reading order is the one reported. *)
+  long[3] := 85; long[9] := 33;
+  ASSERT((C.Decode(WINDOW(long, 0, 10), room, n, at) = E.InvalidDigit) & (at = 3));
+  ASSERT((C.Decode(WINDOW(long, 0, 26), WINDOW(room, 0, 0), n, at) = E.InvalidDigit) & (at = 3));
+  ASSERT((C.Decode(WINDOW(long, 0, 3), room, n, at) = E.InvalidLength) & (at = 3));
+  long[0] := 56;
+  ASSERT((C.Decode(long, room, n, at) = E.NonCanonical) & (at = 0));
+  (* A byte past the 26th is one too many, whatever it is. *)
+  FOR first := 0 TO C.TextSize - 1 DO long[first] := canon[first] END;
+  long[26] := 85;
+  ASSERT((C.Decode(WINDOW(long, 0, 27), room, n, at) = E.InvalidLength) & (at = 26));
+  (* Neither decoder skips a hyphen. *)
+  long[10] := 45;
+  ASSERT((C.DecodePermissive(WINDOW(long, 0, 27), room, n, at) = E.InvalidDigit) & (at = 10));
+  ASSERT((n = 77) & All(room, 85))
+END CrockfordRefusals;
+
+(* Source and destination at every distance from each other in one array. *)
+PROCEDURE CrockfordOverlap;
+VAR value: ARRAY C.ValueSize OF BYTE; text: ARRAY C.TextSize OF BYTE; both, was: ARRAY 48 OF BYTE;
+    from, to, i, n, at: INTEGER;
+BEGIN
+  Vector(V.Count - 1, value, text);
+  FOR from := 0 TO LEN(both) - C.ValueSize DO
+    FOR to := 0 TO LEN(both) - C.TextSize DO
+      Fill(both, 99);
+      FOR i := 0 TO C.ValueSize - 1 DO both[from + i] := value[i] END;
+      was := both;
+      ASSERT(C.Encode(WINDOW(both, from, 16), WINDOW(both, to, 26), n) = E.Ok);
+      ASSERT(Same(WINDOW(both, to, 26), text));
+      FOR i := 0 TO LEN(both) - 1 DO ASSERT((i >= to) & (i < to + 26) OR (both[i] = was[i])) END
+    END
+  END;
+  FOR from := 0 TO LEN(both) - C.TextSize DO
+    FOR to := 0 TO LEN(both) - C.ValueSize DO
+      Fill(both, 99);
+      FOR i := 0 TO C.TextSize - 1 DO both[from + i] := text[i] END;
+      was := both;
+      ASSERT(C.Decode(WINDOW(both, from, 26), WINDOW(both, to, 16), n, at) = E.Ok);
+      ASSERT(Same(WINDOW(both, to, 16), value));
+      FOR i := 0 TO LEN(both) - 1 DO ASSERT((i >= to) & (i < to + 16) OR (both[i] = was[i])) END;
+      both := was; both[from + 25] := 85; was := both;
+      ASSERT(C.DecodePermissive(WINDOW(both, from, 26), WINDOW(both, to, 16), n, at) = E.InvalidDigit);
+      ASSERT(Same(both, was))
+    END
+  END
+END CrockfordOverlap;
+
+(* The caller's part: a start from outside is checked against the same array
+   before a window is made of it, and the codec is not called for a bad one. *)
+PROCEDURE ReadAt(line: ARRAY OF BYTE; start, count: INTEGER; VAR id: ARRAY OF BYTE;
+                 VAR n, at, status: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Std.ValidRange(LEN(line), start, count);
+  IF ok THEN status := C.Decode(WINDOW(line, start, count), id, n, at) END
+RETURN ok
+END ReadAt;
+
+PROCEDURE CrockfordWindows;
+VAR value, id: ARRAY C.ValueSize OF BYTE; text: ARRAY C.TextSize OF BYTE; line: ARRAY 40 OF BYTE;
+    bad: ARRAY 6 OF INTEGER; start, i, k, n, at, status: INTEGER;
+BEGIN
+  Vector(2, value, text);
+  (* Every place in the line, its end included. The excluded bytes are valid
+     digits, so only the window keeps them out. *)
+  FOR start := 0 TO LEN(line) - C.TextSize DO
+    Fill(line, 48);
+    FOR i := 0 TO C.TextSize - 1 DO line[start + i] := text[i] END;
+    n := 77; at := 88; Fill(id, 85);
+    ASSERT(ReadAt(line, start, C.TextSize, id, n, at, status));
+    ASSERT((status = E.Ok) & (n = 16) & (at = -1) & Same(value, id));
+    Fill(line, 48); n := 77;
+    ASSERT(C.Encode(value, WINDOW(line, start, C.TextSize), n) = E.Ok);
+    ASSERT((n = 26) & Same(WINDOW(line, start, C.TextSize), text));
+    ASSERT(All(WINDOW(line, 0, start), 48) & All(WINDOW(line, start + 26, LEN(line) - start - 26), 48))
+  END;
+  (* An empty window at the end is a window. The codec refuses its length. *)
+  n := 77; at := 88; Fill(id, 85);
+  ASSERT(ReadAt(line, LEN(line), 0, id, n, at, status));
+  ASSERT((status = E.InvalidLength) & (at = 0) & (n = 77) & All(id, 85));
+  ASSERT(C.Encode(WINDOW(line, LEN(line), 0), id, n) = E.InvalidLength);
+  ASSERT(C.Encode(value, WINDOW(line, LEN(line), 0), n) = E.NoSpace);
+  ASSERT(C.Decode(text, WINDOW(line, LEN(line), 0), n, at) = E.NoSpace); ASSERT((n = 77) & (at = -1));
+  (* Places the line does not have never reach the codec. *)
+  bad[0] := -1; bad[1] := -Max - 1; bad[2] := LEN(line) - C.TextSize + 1;
+  bad[3] := LEN(line); bad[4] := LEN(line) + 1; bad[5] := Max;
+  at := 88; status := 66;
+  FOR k := 0 TO LEN(bad) - 1 DO
+    ASSERT(~ReadAt(line, bad[k], C.TextSize, id, n, at, status));
+    ASSERT((status = 66) & (n = 77) & (at = 88) & All(id, 85))
+  END;
+  ASSERT(~ReadAt(line, 0, -1, id, n, at, status) & ~ReadAt(line, 1, Max, id, n, at, status));
+  ASSERT((status = 66) & (n = 77) & (at = 88) & All(id, 85))
+END CrockfordWindows;
+
 PROCEDURE main(): INTEGER;
 VAR data, encoded: Bytes; t: Text; n, size, i, status: INTEGER;
 BEGIN
   status := Preflight();
   IF status = 0 THEN
-  Malformed; Capacity; Tail; RoundTrip; UrlCases;
+  Malformed; Capacity; Tail; InPlaceWindow; WebSocket; RoundTrip; UrlCases; ExactRoom; RangeStatuses; WindowEnds;
+  CrockfordTable; CrockfordCharacters; CrockfordRefusals; CrockfordOverlap; CrockfordWindows;
   t := "foobar"; size := Put(data, t);
   ASSERT(B.Encode(data, size, encoded, n) = E.Ok);
   t := "Zm9vYmFy"; Compare(encoded, n, t);

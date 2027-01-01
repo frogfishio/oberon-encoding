@@ -1,0 +1,37 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+MODULE Main;
+IMPORT E := Encoding, Crockford := Encoding.Crockford, Hex := Encoding.Hex,
+  Bytes, IO, Console := IO.Console, Text;
+
+(* Print bytes that are known to be ASCII, after a label. *)
+PROCEDURE Show(label: STRING; ascii: ARRAY OF BYTE);
+VAR part: Bytes.Range; sent: INTEGER;
+BEGIN
+  ASSERT(Console.Print(label) = IO.Ok);
+  ASSERT(Bytes.Prefix(ascii, LEN(ascii), part));
+  ASSERT(Console.WriteAllRange(Console.Stdout, ascii, part, sent) = IO.Ok);
+  ASSERT(Console.PrintLine("") = IO.Ok)
+END Show;
+
+PROCEDURE main(): INTEGER;
+VAR id, back: ARRAY Crockford.ValueSize OF BYTE; text: ARRAY Crockford.TextSize OF BYTE;
+    digits: ARRAY 32 OF BYTE; n, at: INTEGER;
+BEGIN
+  (* The identity of one operation: here the UUIDv7 example of RFC 9562. *)
+  ASSERT(Hex.Decode("017f22e279b07cc398c4dc0c0c07398f"::bytes, 32, id, n, at) = E.Ok);
+
+  ASSERT(Crockford.Encode(id, text, n) = E.Ok);
+  Show("text  ", text);
+
+  ASSERT(Crockford.Decode(text, back, n, at) = E.Ok);
+  ASSERT(Hex.Encode(back, n, digits, n) = E.Ok);
+  Show("value ", digits);
+
+  (* Damage one character. The refusal leaves back as it was. *)
+  text[7] := ORD("U");
+  IF Crockford.Decode(text, back, n, at) # E.Ok THEN
+    ASSERT(Console.PrintLine("refused at byte " + Text.FromInt(at)) = IO.Ok)
+  END
+RETURN 0 END main;
+END Main.

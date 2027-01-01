@@ -1,3 +1,5 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
 MODULE Encoding.Base64;
 IMPORT E := Encoding;
 CONST Pad = 61;
@@ -25,6 +27,7 @@ BEGIN
 RETURN n
 END Value;
 
+(** Encode a live byte prefix; failure preserves destination and written. LIMITS.md#base64-groups *)
 PROCEDURE Encode*(src: ARRAY OF BYTE; used: INTEGER;
                   VAR dst: ARRAY OF BYTE; VAR written: INTEGER): INTEGER;
 VAR groups, i, j, left, a, b, c, status: INTEGER;
@@ -56,6 +59,7 @@ RETURN status
 END Encode;
 
 (* Validate the complete prefix before checking capacity or writing any byte. *)
+(* LIMITS.md#base64-groups *)
 PROCEDURE Inspect(src: ARRAY OF BYTE; used: INTEGER; VAR n, errorAt: INTEGER): INTEGER;
 VAR i, pads, modulus, status: INTEGER;
 BEGIN
@@ -79,6 +83,7 @@ BEGIN
 RETURN status
 END Inspect;
 
+(** Decode a live byte prefix; failure preserves destination and written. LIMITS.md#base64-groups *)
 PROCEDURE Decode*(src: ARRAY OF BYTE; used: INTEGER;
                   VAR dst: ARRAY OF BYTE; VAR written, errorAt: INTEGER): INTEGER;
 VAR i, j, n, a, b, c, d, status: INTEGER;

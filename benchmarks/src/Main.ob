@@ -1,0 +1,17 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+MODULE Main;
+IMPORT E := Encoding, B := Encoding.Base64, Process, Text;
+PROCEDURE main(): INTEGER;
+VAR data: ARRAY 1024 OF BYTE; wire: ARRAY 1368 OF BYTE; out: ARRAY 1024 OF BYTE;
+  arg: STRING; n, at, i, k, written: INTEGER;
+BEGIN
+  ASSERT(Process.Argument(0, arg) = Process.Ok); ASSERT(Text.ParseInt(arg, n, at) = 0);
+  FOR i := 0 TO LEN(data) - 1 DO data[i] := i MOD 256 END;
+  FOR k := 1 TO n * 1000 DO
+    ASSERT(B.Encode(data, LEN(data), wire, written) = E.Ok);
+    ASSERT(B.Decode(wire, written, out, written, at) = E.Ok);
+    ASSERT((written = LEN(data)) & (out[1023] = 255))
+  END
+RETURN 0 END main;
+END Main.
